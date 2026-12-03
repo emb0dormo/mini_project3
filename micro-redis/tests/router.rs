@@ -134,7 +134,7 @@ async fn reports_unavailable_storage_node() {
 
     assert!(matches!(
         client.command(["GET", "key"]).await.unwrap(),
-        Frame::Error(e) if e == "ERR storage node unavailable"
+        Frame::Error(e) if e == "ERR routing failed"
     ));
     assert_eq!(
         client.command(["PING"]).await.unwrap(),

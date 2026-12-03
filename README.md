@@ -25,7 +25,7 @@ using xxh3-64 (seed 0) on raw key bytes and a configurable number of virtual
 nodes per address. Virtual-node positions hash the address bytes followed by
 the vnode index as an eight-byte big-endian integer. Ring members must be
 nonempty and unique. The cluster currently supports fixed membership and
-storage-side ownership checks;
+storage-side ownership checks; live migration is not implemented.
 
 ### Static router
 
@@ -60,10 +60,15 @@ Each router fetches the node addresses, virtual-node count, and epoch from the
 coordinator at startup. The old router `--node` and `--virtual-nodes` options
 are replaced by `--coordinator`. The router fails to start if it cannot fetch a
 valid ring. Each storage node also loads the ring at startup and rejects
-commands for keys it does not own with `MRC.MOVED <epoch> <owner>`. The router
-does not yet refresh or retry these refusals. Both processes keep their initial
-ring; live updates. Do not change membership
-while data is in use.
+commands for keys it does not own with `MRC.MOVED <epoch> <owner>`. On this
+explicit refusal, the router refreshes its shared ring from the coordinator and
+retries the key command. If the node's epoch is ahead of the coordinator, the
+router waits for publication. It rejects inconsistent ring information and
+does not retry network failures, since a write may already have taken effect.
+
+The current coordinator and storage nodes still use fixed membership and do not
+perform live updates or migration. The router's refresh behavior is tested with
+simulated epoch changes; do not change membership while data is in use.
 
 ### Fixed-membership coordinator
 

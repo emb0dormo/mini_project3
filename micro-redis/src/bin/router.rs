@@ -30,7 +30,7 @@ async fn main() -> io::Result<()> {
         view.epoch
     );
     tokio::select! {
-        result = router::run(listener, view.ring) => result,
+        result = router::run_with_coordinator(listener, view, args.coordinator) => result,
         _ = tokio::signal::ctrl_c() => {
             eprintln!("shutting down");
             Ok(())

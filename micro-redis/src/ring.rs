@@ -36,7 +36,7 @@ struct VirtualNode {
 
 /// An immutable ring. Rebuild it with the same node addresses and virtual-node
 /// count on each component to obtain the same placement.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HashRing {
     virtual_nodes: Vec<VirtualNode>,
 }
