@@ -17,3 +17,12 @@ cargo test               # tests for both crates
 ```
 
 Each crate's README explains how to use it.
+
+## Cluster foundation
+
+`micro-redis::ring::HashRing` provides deterministic consistent-hash placement
+using xxh3-64 (seed 0) on raw key bytes and a configurable number of virtual
+nodes per address. Virtual-node positions hash the address bytes followed by
+the vnode index as an eight-byte big-endian integer. Ring members must be
+nonempty and unique. This is a foundation only; the cluster processes and
+live migration are not implemented yet.
