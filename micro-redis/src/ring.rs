@@ -80,6 +80,11 @@ impl HashRing {
         self.owner_at(xxh3_64(key))
     }
 
+    /// Returns whether an address is a member of this ring.
+    pub fn contains_node(&self, address: &str) -> bool {
+        self.virtual_nodes.iter().any(|vnode| vnode.node == address)
+    }
+
     fn owner_at(&self, position: u64) -> &str {
         let index = self
             .virtual_nodes

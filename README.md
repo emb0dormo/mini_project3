@@ -24,24 +24,29 @@ Each crate's README explains how to use it.
 using xxh3-64 (seed 0) on raw key bytes and a configurable number of virtual
 nodes per address. Virtual-node positions hash the address bytes followed by
 the vnode index as an eight-byte big-endian integer. Ring members must be
-nonempty and unique. The fixed-membership coordinator and router are an
-initial foundation; ownership checks
+nonempty and unique. The cluster currently supports fixed membership and
+storage-side ownership checks;
 
 ### Static router
 
-The `router` binary forwards commands across a fixed list of running
-`micro-redis` nodes. For example, start two nodes in separate terminals:
-
-```bash
-cargo run --release -p micro-redis --bin micro-redis -- --port 7001
-cargo run --release -p micro-redis --bin micro-redis -- --port 7002
-```
-
-Start the coordinator with the node addresses and virtual-node count:
+The `router` binary forwards commands across a fixed list of storage nodes.
+First start the coordinator with their addresses and virtual-node count:
 
 ```bash
 cargo run --release -p micro-redis --bin coordinator -- --bind 127.0.0.1:7000 --node 127.0.0.1:7001 --node 127.0.0.1:7002 --virtual-nodes 100
 ```
+
+Start two storage nodes in separate terminals:
+
+```bash
+cargo run --release -p micro-redis --bin storage-node -- --address 127.0.0.1:7001 --coordinator 127.0.0.1:7000
+cargo run --release -p micro-redis --bin storage-node -- --address 127.0.0.1:7002 --coordinator 127.0.0.1:7000
+```
+
+Each `--address` must exactly match an address in the coordinator's ring.
+For a different local listening address, supply `--bind`; the advertised
+`--address` must still be reachable by other processes. The standalone
+`micro-redis` binary remains available without cluster ownership checks.
 
 Then start the router and connect with `redis-cli`:
 
@@ -54,9 +59,11 @@ redis-cli -p 6379 GET greeting
 Each router fetches the node addresses, virtual-node count, and epoch from the
 coordinator at startup. The old router `--node` and `--virtual-nodes` options
 are replaced by `--coordinator`. The router fails to start if it cannot fetch a
-valid ring. It opens a storage connection per operation and does not refresh its
-ring after startup; ownership enforcement and migration are not implemented.
-Do not change membership while data is in use.
+valid ring. Each storage node also loads the ring at startup and rejects
+commands for keys it does not own with `MRC.MOVED <epoch> <owner>`. The router
+does not yet refresh or retry these refusals. Both processes keep their initial
+ring; live updates. Do not change membership
+while data is in use.
 
 ### Fixed-membership coordinator
 
