@@ -81,7 +81,7 @@ impl Command {
                 Frame::Array(items.into_iter().map(Frame::Bulk).collect())
             }),
             Command::LLen(key) => reply(db.llen(&key), Frame::Integer),
-            Command::KeyCount => match i64::try_from(db.with_data(|data| data.len())) {
+            Command::KeyCount => match i64::try_from(db.key_count()) {
                 Ok(count) => Frame::Integer(count),
                 Err(_) => Frame::error("ERR key count exceeds protocol integer range"),
             },

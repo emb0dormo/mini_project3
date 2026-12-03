@@ -77,6 +77,12 @@ this is tested with a simulated coordinator. The actual coordinator still
 publishes only fixed-membership views, and storage nodes do not update their
 view after startup.
 
+The database has a local interval-capture primitive for baseline keys and
+versioned write images. It is not connected to the coordinator and does not
+freeze, transfer, or hand off data. Its journal is unbounded, and capture can
+hold the global database lock for long operations; it is not ready for live
+migration.
+
 ### Fixed-membership coordinator
 
 With the coordinator running, inspect status:

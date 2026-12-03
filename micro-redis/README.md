@@ -63,6 +63,10 @@ The code is in `src/`:
 
 - *New commands* (for example, internal ones for moving keys between nodes) go in `cmd.rs`: add a variant to `Command`, parse it in `Command::parse`, and run it in `Command::execute`.
 - *Working with many keys at once* (for example, finding every key in a range of the ring) can use `Db::with_data`, which gives you the whole map under the lock. Keep what you do inside it quick, since every other request waits.
+- *Interval capture* is a local, unfinished migration primitive. During capture,
+  `with_data` operates on a cloned map so its changes can be journaled; this may
+  hold the database lock for a long time. The journal is unbounded and capture
+  does not freeze or transfer keys, so it is not yet suitable for live migration.
 - *Talking to other servers* (a router forwarding to a node, or one node to another) can use `Client`, or the [redis](https://docs.rs/redis) crate if you prefer.
 
 ## Tests

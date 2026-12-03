@@ -107,6 +107,13 @@ when there are no intervals to transfer.
 
 ## Work required before implementation is safe
 
+- The database can capture baseline keys and versioned write images locally,
+  but has no freeze, transfer, or handoff. Its capture journal is unbounded;
+  enumeration, value cloning, and `with_data` during capture can hold the
+  global database lock for a long time. Do not enable it for live membership
+  until these limits and the steps below are addressed.
+- Guard capture cancellation and synchronize ownership checks, writes, journal
+  recording, and interval freezing before connecting capture to a handoff.
 - Implement coordinator publication and synchronized node updates for
   transitional views, and define versioned internal transfer messages,
   including a retryable freeze response.
