@@ -9,6 +9,8 @@
 //! - [`ring`]: consistent hashing for cluster key placement.
 //! - [`routing`]: in-memory routing views for interval transfers.
 //! - [`staging`]: inactive destination images for interval transfers.
+//! - [`transfer_protocol`]: versioned interval-transfer message encoding.
+//! - [`transfer_receiver`]: inactive transfer staging state.
 //! - [`router`]: a router for a fixed set of storage nodes.
 //! - [`coordinator`]: static cluster status and control protocol.
 
@@ -23,6 +25,8 @@ pub mod routing;
 pub mod router;
 pub mod server;
 pub mod staging;
+pub mod transfer_protocol;
+pub mod transfer_receiver;
 
 pub use client::Client;
 pub use db::Db;

@@ -82,15 +82,17 @@ view after startup.
 The database has local interval capture and freeze primitives for baseline
 keys, versioned write images, and a final journal watermark. A frozen key
 request is refused with `MRC.FROZEN`. Freeze is not connected to the coordinator,
-and there is no transfer or handoff. Its journal is unbounded, and capture can
+and there is no live handoff. Its journal is unbounded, and capture can
 hold the global database lock for long operations; it is not ready for live
 migration. A local resume keeps the journal but invalidates the previous freeze
 watermark; it must not be used after ownership handoff.
 
 In-memory staging can validate images against a locally frozen source and
-reject inspection after resume. This is not a network transfer or ownership
-handoff and does not activate data. Staging retains input images without a
-memory bound; validation also holds the source database lock.
+reject inspection after resume. An experimental versioned TCP transfer
+protocol and receiver can stage images, but are not started by the storage
+binary and cannot activate data or transfer ownership. The receiver trusts
+the sender's freeze point, is unauthenticated and unbounded, and is not safe
+for live migration. Local validation also holds the source database lock.
 
 ### Fixed-membership coordinator
 

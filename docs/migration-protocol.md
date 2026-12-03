@@ -117,7 +117,7 @@ when there are no intervals to transfer.
   refuses inspection after resume. The caller must discard other staging from
   that freeze and must not resume after ownership handoff; these conditions
   are not enforced across nodes. Frozen captures cannot be
-  cancelled. There is no network transfer or handoff. Routers
+  cancelled. There is no live handoff. Routers
   retry `MRC.FROZEN`, but a retry can continue indefinitely after a client
   disconnects. The capture journal is unbounded;
   enumeration, value cloning, and `with_data` during capture can hold the
@@ -130,13 +130,20 @@ when there are no intervals to transfer.
   `Staging` type still trusts its caller's baseline and watermark. Neither
   type installs or activates data, and both are unbounded. Local validation
   scans data under the source lock, so it is not suitable for live migration.
-  A future network protocol must associate each staging area and its messages
-  with the correct transfer ID and reject stale transfers.
+  Any production network protocol must associate staging with the correct
+  source lifecycle and reject stale transfers across restarts.
+- An experimental RESP transfer protocol and TCP receiver stage snapshots and
+  journal images under a transfer ID. The receiver is not started by the
+  storage binary, is unauthenticated and unbounded, and cannot install data or
+  activate ownership. It trusts the supplied freeze point; a seal is not
+  evidence of source retirement or that the source remains frozen. Used IDs
+  and freeze generations are process-local. I/O failures are not retried
+  because the outcome may be unknown.
 - Coordinate staging invalidation with resume, and define safe abort,
   retirement, cleanup, and restart lifecycle transitions before connecting
   capture to a handoff. Freeze generations are not persisted across restarts.
 - Implement coordinator publication and synchronized node updates for
-  transitional views, define versioned internal transfer messages, and handle
+  transitional views, extend and secure the internal transfer protocol, and handle
   disconnected clients during frozen-request retries.
 - Allow an empty joining node to prepare for a transfer before it appears in
   the active ring; the current storage-node startup rejects nonmembers.
