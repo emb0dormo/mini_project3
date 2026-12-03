@@ -87,10 +87,10 @@ hold the global database lock for long operations; it is not ready for live
 migration. A local resume keeps the journal but invalidates the previous freeze
 watermark; it must not be used after ownership handoff.
 
-An in-memory destination staging primitive can order and seal captured images,
-but it is not connected to a storage node or network transfer and does not
-activate staged data. Staging also retains its input images in memory without
-a bound.
+In-memory staging can validate images against a locally frozen source and
+reject inspection after resume. This is not a network transfer or ownership
+handoff and does not activate data. Staging retains input images without a
+memory bound; validation also holds the source database lock.
 
 ### Fixed-membership coordinator
 

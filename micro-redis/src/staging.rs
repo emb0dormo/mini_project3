@@ -3,14 +3,16 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::db::CapturedImage;
+use crate::db::{CaptureError, CapturedImage, Db, FreezePoint, Value};
 use crate::routing::Interval;
 
-/// A local staging area. Sealing does not install data or change ownership.
+/// An unbound staging area. Its caller supplies the baseline and watermark;
+/// sealing alone does not verify a source or change ownership.
 pub struct Staging {
     interval: Interval,
     baseline: HashSet<Bytes>,
@@ -18,6 +20,92 @@ pub struct Staging {
     journal: BTreeMap<u64, CapturedImage>,
     images: HashMap<Bytes, CapturedImage>,
     sealed: bool,
+}
+
+/// Staging bound to one local source capture and its freeze point.
+pub struct LocalStaging {
+    source: Db,
+    id: String,
+    identity: Arc<()>,
+    staging: Staging,
+    sealed_at: Option<FreezePoint>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum LocalStagingError {
+    Capture(CaptureError),
+    Staging(StagingError),
+}
+
+impl fmt::Display for LocalStagingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capture(error) => write!(f, "capture: {error}"),
+            Self::Staging(error) => write!(f, "staging: {error}"),
+        }
+    }
+}
+
+impl Error for LocalStagingError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Capture(error) => Some(error),
+            Self::Staging(error) => Some(error),
+        }
+    }
+}
+
+impl From<CaptureError> for LocalStagingError {
+    fn from(error: CaptureError) -> Self {
+        Self::Capture(error)
+    }
+}
+
+impl From<StagingError> for LocalStagingError {
+    fn from(error: StagingError) -> Self {
+        Self::Staging(error)
+    }
+}
+
+impl LocalStaging {
+    pub(crate) fn new(source: Db, id: String, identity: Arc<()>, staging: Staging) -> Self {
+        Self {
+            source,
+            id,
+            identity,
+            staging,
+            sealed_at: None,
+        }
+    }
+
+    pub fn snapshot(&mut self, image: CapturedImage) -> Result<(), StagingError> {
+        self.staging.snapshot(image)
+    }
+
+    pub fn journal(&mut self, image: CapturedImage) -> Result<(), StagingError> {
+        self.staging.journal(image)
+    }
+
+    /// Validate and seal against the currently frozen local source.
+    pub fn seal(&mut self, point: FreezePoint) -> Result<(), LocalStagingError> {
+        self.source
+            .seal_local_staging(&self.id, &self.identity, point, &mut self.staging)?;
+        self.sealed_at = Some(point);
+        Ok(())
+    }
+
+    /// Inspect images only while the matching source freeze remains active.
+    /// The callback runs under the source lock; it must be quick and must not
+    /// call source methods or perform network operations. Copied images are not
+    /// proof of a later valid handoff. This does not install or activate data.
+    pub fn with_sealed_images<R>(
+        &self,
+        f: impl FnOnce(&HashMap<Bytes, CapturedImage>) -> R,
+    ) -> Result<R, LocalStagingError> {
+        let point = self.sealed_at.ok_or(StagingError::NotSealed)?;
+        self.source
+            .with_local_staging(&self.id, &self.identity, point, &self.staging, f)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -30,6 +118,7 @@ pub enum StagingError {
     IncompleteBaseline,
     IncompleteJournal,
     SnapshotMismatch,
+    SourceMismatch,
     NotSealed,
     Sealed,
 }
@@ -45,6 +134,7 @@ impl fmt::Display for StagingError {
             Self::IncompleteBaseline => "not all baseline snapshots have arrived",
             Self::IncompleteJournal => "journal is incomplete through the watermark",
             Self::SnapshotMismatch => "snapshot does not match its journal image",
+            Self::SourceMismatch => "staging does not match the frozen source",
             Self::NotSealed => "staging area is not sealed",
             Self::Sealed => "staging area is sealed",
         };
@@ -112,6 +202,12 @@ impl Staging {
     /// Seal only after every baseline snapshot and every journal entry through
     /// the source's final watermark have arrived. This does not activate data.
     pub fn seal(&mut self, watermark: u64) -> Result<(), StagingError> {
+        self.check_complete(watermark)?;
+        self.sealed = true;
+        Ok(())
+    }
+
+    fn check_complete(&self, watermark: u64) -> Result<(), StagingError> {
         if self.sealed {
             return Err(StagingError::Sealed);
         }
@@ -128,7 +224,28 @@ impl Staging {
                 return Err(StagingError::SnapshotMismatch);
             }
         }
-        self.sealed = true;
+        Ok(())
+    }
+
+    pub(crate) fn validate_source(
+        &self,
+        watermark: u64,
+        baseline: &HashSet<Bytes>,
+        versions: &HashMap<Bytes, u64>,
+        journal: &[CapturedImage],
+        data: &HashMap<Bytes, Value>,
+    ) -> Result<(), StagingError> {
+        self.check_complete(watermark)?;
+        if &self.baseline != baseline || self.journal.values().ne(journal.iter()) {
+            return Err(StagingError::SourceMismatch);
+        }
+        for (key, image) in &self.images {
+            if versions.get(key).copied().unwrap_or(0) != image.sequence
+                || data.get(key) != image.value.as_ref()
+            {
+                return Err(StagingError::SourceMismatch);
+            }
+        }
         Ok(())
     }
 

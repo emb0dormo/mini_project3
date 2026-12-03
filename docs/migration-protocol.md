@@ -113,20 +113,23 @@ when there are no intervals to transfer.
   `with_data` is rejected entirely while frozen. Local resume requires the
   current freeze point, preserves the journal, and invalidates the old
   watermark. Its generation prevents stale resumes during this process's
-  lifetime, including after reuse of a capture ID. The caller must discard
-  staging from that freeze and must not resume after ownership handoff; these
-  conditions are not enforced across nodes. Frozen captures cannot be
+  lifetime, including after reuse of a capture ID. Locally bound staging
+  refuses inspection after resume. The caller must discard other staging from
+  that freeze and must not resume after ownership handoff; these conditions
+  are not enforced across nodes. Frozen captures cannot be
   cancelled. There is no network transfer or handoff. Routers
   retry `MRC.FROZEN`, but a retry can continue indefinitely after a client
   disconnects. The capture journal is unbounded;
   enumeration, value cloning, and `with_data` during capture can hold the
   global database lock for a long time. Do not enable it for live membership
   until these limits and the steps below are addressed.
-- Local destination staging accepts reordered and duplicate images and can
-  seal after checking the supplied baseline list and journal watermark. It
-  trusts the caller to supply the complete baseline and the correct final
-  watermark from the source. Staging is unbounded,
-  isolated from the serving database, and does not install or activate data.
+- `Db::capture_staging` binds local staging to a capture instance. Sealing
+  checks the active freeze, baseline, journal, and final images under the
+  source lock. Inspection checks the same freeze while holding that lock;
+  copied images alone are not authorization for a later handoff. The standalone
+  `Staging` type still trusts its caller's baseline and watermark. Neither
+  type installs or activates data, and both are unbounded. Local validation
+  scans data under the source lock, so it is not suitable for live migration.
   A future network protocol must associate each staging area and its messages
   with the correct transfer ID and reject stale transfers.
 - Coordinate staging invalidation with resume, and define safe abort,

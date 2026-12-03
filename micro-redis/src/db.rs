@@ -10,6 +10,7 @@ use bytes::Bytes;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::routing::Interval;
+use crate::staging::{LocalStaging, LocalStagingError, Staging};
 
 /// What a key holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +64,7 @@ struct State {
 
 struct Capture {
     id: String,
+    identity: Arc<()>,
     interval: Interval,
     baseline: HashSet<Bytes>,
     versions: HashMap<Bytes, u64>,
@@ -97,6 +99,7 @@ pub enum CaptureError {
     Frozen,
     NotFrozen,
     StaleFreeze,
+    StaleCapture,
     FreezeGenerationExhausted,
 }
 
@@ -113,6 +116,7 @@ impl fmt::Display for CaptureError {
             Self::Frozen => write!(f, "a frozen capture cannot be cancelled"),
             Self::NotFrozen => write!(f, "capture is not frozen"),
             Self::StaleFreeze => write!(f, "freeze point does not match the current freeze"),
+            Self::StaleCapture => write!(f, "staging belongs to a different capture"),
             Self::FreezeGenerationExhausted => write!(f, "freeze generation is exhausted"),
         }
     }
@@ -153,6 +157,23 @@ impl State {
             return Err(CaptureError::WrongId);
         }
         Ok(capture)
+    }
+
+    fn current_freeze(
+        &self,
+        id: &str,
+        identity: &Arc<()>,
+        point: FreezePoint,
+    ) -> Result<&Capture, CaptureError> {
+        let capture = self.capture(id)?;
+        if !Arc::ptr_eq(&capture.identity, identity) {
+            return Err(CaptureError::StaleCapture);
+        }
+        match capture.frozen {
+            None => Err(CaptureError::NotFrozen),
+            Some(current) if current != point => Err(CaptureError::StaleFreeze),
+            Some(_) => Ok(capture),
+        }
     }
 }
 
@@ -302,6 +323,7 @@ impl Db {
         keys.sort_unstable();
         state.capture = Some(Capture {
             id,
+            identity: Arc::new(()),
             interval,
             baseline: keys.iter().cloned().collect(),
             versions: HashMap::new(),
@@ -309,6 +331,22 @@ impl Db {
             frozen: None,
         });
         Ok(keys)
+    }
+
+    /// Create local staging bound to this exact capture and its baseline.
+    pub fn capture_staging(&self, id: &str) -> Result<LocalStaging, LocalStagingError> {
+        let state = self.lock();
+        let capture = state.capture(id)?;
+        let staging = Staging::new(
+            capture.interval.clone(),
+            capture.baseline.iter().cloned().collect(),
+        )?;
+        Ok(LocalStaging::new(
+            self.clone(),
+            id.to_owned(),
+            Arc::clone(&capture.identity),
+            staging,
+        ))
     }
 
     /// Snapshot a baseline key and its latest captured write sequence.
@@ -362,7 +400,8 @@ impl Db {
 
     /// Resume a local capture without discarding its journal.
     ///
-    /// The caller must discard any staged or sealed data from this freeze.
+    /// Locally bound staging from this freeze becomes invalid.
+    /// The caller must discard other staged or sealed data from this freeze.
     /// This primitive must not be used after ownership has been handed off.
     pub fn resume_capture(&self, id: &str, point: FreezePoint) -> Result<(), CaptureError> {
         let mut state = self.lock();
@@ -388,6 +427,39 @@ impl Db {
         }
         state.capture = None;
         Ok(())
+    }
+
+    pub(crate) fn seal_local_staging(
+        &self,
+        id: &str,
+        identity: &Arc<()>,
+        point: FreezePoint,
+        staging: &mut Staging,
+    ) -> Result<(), LocalStagingError> {
+        let state = self.lock();
+        let capture = state.current_freeze(id, identity, point)?;
+        staging.validate_source(
+            point.watermark,
+            &capture.baseline,
+            &capture.versions,
+            &capture.journal,
+            &state.data,
+        )?;
+        staging.seal(point.watermark)?;
+        Ok(())
+    }
+
+    pub(crate) fn with_local_staging<R>(
+        &self,
+        id: &str,
+        identity: &Arc<()>,
+        point: FreezePoint,
+        staging: &Staging,
+        f: impl FnOnce(&HashMap<Bytes, CapturedImage>) -> R,
+    ) -> Result<R, LocalStagingError> {
+        let state = self.lock();
+        state.current_freeze(id, identity, point)?;
+        Ok(f(staging.sealed_images()?))
     }
 }
 

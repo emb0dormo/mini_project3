@@ -73,10 +73,12 @@ The code is in `src/`:
   watermark and requires the caller to discard any staging from that freeze.
   Frozen captures cannot be cancelled. The journal is unbounded, and no
   transfer or handoff is implemented.
-- *Destination staging* (`staging.rs`) holds and validates local transfer
-  images separately from the serving key space. Sealing relies on a complete
-  baseline and final watermark supplied by the caller; it does not install or
-  activate data. Its memory use is unbounded.
+- *Destination staging* (`staging.rs`) holds images separately from the
+  serving key space. `Db::capture_staging` binds local staging to a capture
+  and validates its images against the frozen source before sealing. Inspection
+  holds the source lock and is rejected after resume. The standalone `Staging`
+  type does not verify a source. Neither type installs or activates data, and
+  memory use is unbounded.
 - *Talking to other servers* (a router forwarding to a node, or one node to another) can use `Client`, or the [redis](https://docs.rs/redis) crate if you prefer.
 
 ## Tests

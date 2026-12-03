@@ -10,7 +10,6 @@ use micro_redis::{
     ring::HashRing,
     routing::Interval,
     server::{self, Ownership},
-    staging::Staging,
     Client, Db, Frame,
 };
 use tokio::net::TcpListener;
@@ -136,7 +135,7 @@ async fn frozen_interval_rejects_storage_requests_without_mutation() {
     );
     let journal = db.capture_journal("transfer", 0, 10).unwrap();
     assert_eq!(journal.len(), 2);
-    let mut staging = Staging::new(interval, baseline.clone()).unwrap();
+    let mut staging = db.capture_staging("transfer").unwrap();
     for key in baseline {
         staging
             .snapshot(db.capture_snapshot("transfer", &key).unwrap())
@@ -145,16 +144,17 @@ async fn frozen_interval_rejects_storage_requests_without_mutation() {
     for image in journal {
         staging.journal(image).unwrap();
     }
-    staging.seal(freeze.watermark).unwrap();
-    let images = staging.sealed_images().unwrap();
-    assert_eq!(
-        images.get(b"moving".as_slice()).unwrap().value,
-        Some(Value::Str("updated".into()))
-    );
-    assert!(
-        matches!(&images.get(list.as_bytes()).unwrap().value, Some(Value::List(values)) if values.len() == 1)
-    );
-    assert!(!images.contains_key(absent.as_bytes()));
+    staging.seal(freeze).unwrap();
+    staging.with_sealed_images(|images| {
+        assert_eq!(
+            images.get(b"moving".as_slice()).unwrap().value,
+            Some(Value::Str("updated".into()))
+        );
+        assert!(
+            matches!(&images.get(list.as_bytes()).unwrap().value, Some(Value::List(values)) if values.len() == 1)
+        );
+        assert!(!images.contains_key(absent.as_bytes()));
+    }).unwrap();
 }
 
 #[test]
