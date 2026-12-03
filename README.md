@@ -65,6 +65,8 @@ explicit refusal, the router refreshes its shared ring from the coordinator and
 retries the key command. If the node's epoch is ahead of the coordinator, the
 router waits for publication. It rejects inconsistent ring information and
 does not retry network failures, since a write may already have taken effect.
+The router also waits and retries an explicit `MRC.FROZEN` not-executed
+refusal. It can wait indefinitely, even after a client disconnects.
 
 The current coordinator and storage nodes still use fixed membership and do not
 perform live updates or migration. The router's refresh behavior is tested with
@@ -79,10 +81,10 @@ view after startup.
 
 The database has local interval capture and freeze primitives for baseline
 keys, versioned write images, and a final journal watermark. A frozen key
-request is refused with `MRC.FROZEN`; routers do not yet retry this refusal.
-Freeze is not connected to the coordinator, and there is no transfer or
-handoff. Its journal is unbounded, and capture can hold the global database
-lock for long operations; it is not ready for live migration.
+request is refused with `MRC.FROZEN`. Freeze is not connected to the coordinator,
+and there is no transfer or handoff. Its journal is unbounded, and capture can
+hold the global database lock for long operations; it is not ready for live
+migration.
 
 An in-memory destination staging primitive can order and seal captured images,
 but it is not connected to a storage node or network transfer and does not

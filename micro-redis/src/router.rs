@@ -13,6 +13,8 @@ use crate::coordinator::{fetch_ring, RingView};
 use crate::resp::Frame;
 use crate::ring::HashRing;
 
+const RETRY_DELAY: Duration = Duration::from_millis(50);
+
 /// Serve clients with a fixed ring. This does not support membership changes.
 pub async fn run(listener: TcpListener, ring: HashRing) -> io::Result<()> {
     serve_connections(
@@ -145,6 +147,10 @@ async fn forward_for_key(state: &RouterState, key: &[u8], request: &Frame) -> io
         let Frame::Error(message) = &reply else {
             return Ok(reply);
         };
+        if message == "MRC.FROZEN" {
+            tokio::time::sleep(RETRY_DELAY).await;
+            continue;
+        }
         if !message.starts_with("MRC.MOVED") {
             return Ok(reply);
         }
@@ -210,7 +216,7 @@ async fn refresh_for_refusal(
             eprintln!("router waiting for coordinator to publish epoch {refusal_epoch}");
             reported_wait = true;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(RETRY_DELAY).await;
     }
 }
 

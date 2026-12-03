@@ -111,8 +111,9 @@ when there are no intervals to transfer.
   and freeze the interval under the database lock, producing a final journal
   watermark. Requests for frozen keys are refused without execution;
   `with_data` is rejected entirely while frozen. Frozen captures cannot be
-  cancelled or resumed yet. There is no network transfer or handoff, and
-  routers do not retry `MRC.FROZEN`. The capture journal is unbounded;
+  cancelled or resumed yet. There is no network transfer or handoff. Routers
+  retry `MRC.FROZEN`, but a retry can continue indefinitely after a client
+  disconnects. The capture journal is unbounded;
   enumeration, value cloning, and `with_data` during capture can hold the
   global database lock for a long time. Do not enable it for live membership
   until these limits and the steps below are addressed.
@@ -126,8 +127,8 @@ when there are no intervals to transfer.
 - Define safe capture abort, retirement, and cleanup lifecycle transitions
   before connecting capture to a handoff.
 - Implement coordinator publication and synchronized node updates for
-  transitional views, and define versioned internal transfer messages,
-  including a retryable freeze response.
+  transitional views, define versioned internal transfer messages, and handle
+  disconnected clients during frozen-request retries.
 - Allow an empty joining node to prepare for a transfer before it appears in
   the active ring; the current storage-node startup rejects nonmembers.
 - Make ownership checking, data mutation, journal append, and the freeze fence
