@@ -1,5 +1,9 @@
+use std::process::Stdio;
+use std::time::Duration;
+
 use micro_redis::{
     coordinator::{self, Coordinator, NodeStatus, Status},
+    ring::HashRing,
     server, Client, Db, Frame,
 };
 use tokio::net::TcpListener;
@@ -78,6 +82,94 @@ async fn status_reports_live_node_counts_and_cli_output() {
         control.command(["STATUS", "extra"]).await.unwrap(),
         Frame::Error(_)
     ));
+}
+
+#[tokio::test]
+async fn router_binary_fetches_coordinator_ring_at_startup() {
+    let mut addresses = Vec::new();
+    for _ in 0..2 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        addresses.push(listener.local_addr().unwrap().to_string());
+        tokio::spawn(server::run(listener, Db::new()));
+    }
+    let coordinator = Coordinator::new(addresses.clone(), 7).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let coordinator_address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(coordinator::run(listener, coordinator));
+
+    let view = coordinator::fetch_ring(&coordinator_address).await.unwrap();
+    assert_eq!(view.epoch, 0);
+    let expected = HashRing::new(&addresses, 7).unwrap();
+    let default_ring = HashRing::new(&addresses, 100).unwrap();
+    let key = (0..10_000)
+        .map(|index| format!("ring-key-{index}"))
+        .find(|key| expected.owner(key.as_bytes()) != default_ring.owner(key.as_bytes()))
+        .expect("test needs a key sensitive to the virtual-node count");
+    let expected_owner = expected.owner(key.as_bytes());
+    assert_eq!(view.ring.owner(key.as_bytes()), expected_owner);
+
+    let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let router_address = reserved.local_addr().unwrap().to_string();
+    drop(reserved);
+    let mut router = Command::new(env!("CARGO_BIN_EXE_router"))
+        .args([
+            "--bind",
+            &router_address,
+            "--coordinator",
+            &coordinator_address,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut client = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(client) = Client::connect(&router_address).await {
+                break client;
+            }
+            if let Some(status) = router.try_wait().unwrap() {
+                panic!("router exited before accepting connections: {status}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("router did not start");
+    assert_eq!(
+        client
+            .command(["SET".to_owned(), key.clone(), "value".into()])
+            .await
+            .unwrap(),
+        Frame::ok()
+    );
+    for address in &addresses {
+        let mut node = Client::connect(address).await.unwrap();
+        let value = node.command(["GET".to_owned(), key.clone()]).await.unwrap();
+        assert_eq!(
+            value,
+            if address == expected_owner {
+                Frame::bulk("value")
+            } else {
+                Frame::Null
+            }
+        );
+    }
+    router.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn router_fails_to_start_without_a_coordinator() {
+    let unavailable = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = unavailable.local_addr().unwrap().to_string();
+    drop(unavailable);
+    let output = Command::new(env!("CARGO_BIN_EXE_router"))
+        .args(["--bind", "127.0.0.1:0", "--coordinator", &address])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("fetching coordinator ring"));
 }
 
 #[tokio::test]

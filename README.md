@@ -37,25 +37,32 @@ cargo run --release -p micro-redis --bin micro-redis -- --port 7001
 cargo run --release -p micro-redis --bin micro-redis -- --port 7002
 ```
 
+Start the coordinator with the node addresses and virtual-node count:
+
+```bash
+cargo run --release -p micro-redis --bin coordinator -- --bind 127.0.0.1:7000 --node 127.0.0.1:7001 --node 127.0.0.1:7002 --virtual-nodes 100
+```
+
 Then start the router and connect with `redis-cli`:
 
 ```bash
-cargo run --release -p micro-redis --bin router -- --bind 127.0.0.1:6379 --node 127.0.0.1:7001 --node 127.0.0.1:7002 --virtual-nodes 100
+cargo run --release -p micro-redis --bin router -- --bind 127.0.0.1:6379 --coordinator 127.0.0.1:7000
 redis-cli -p 6379 SET greeting hello
 redis-cli -p 6379 GET greeting
 ```
 
-All routers must use the same node addresses and virtual-node count. This
-preliminary router opens a storage connection per operation and has no
-ownership enforcement or migration; do not change its node list while data is
-in use.
+Each router fetches the node addresses, virtual-node count, and epoch from the
+coordinator at startup. The old router `--node` and `--virtual-nodes` options
+are replaced by `--coordinator`. The router fails to start if it cannot fetch a
+valid ring. It opens a storage connection per operation and does not refresh its
+ring after startup; ownership enforcement and migration are not implemented.
+Do not change membership while data is in use.
 
 ### Fixed-membership coordinator
 
-With the same nodes running, start the coordinator in another terminal:
+With the coordinator running, inspect status:
 
 ```bash
-cargo run --release -p micro-redis --bin coordinator -- --bind 127.0.0.1:7000 --node 127.0.0.1:7001 --node 127.0.0.1:7002 --virtual-nodes 100
 cargo run --release -p micro-redis --bin cluster-ctl -- --coordinator 127.0.0.1:7000 status
 ```
 
@@ -64,8 +71,6 @@ count. It queries nodes when requested, so counts can change during traffic
 and are not an atomic cluster-wide snapshot. A failed node query makes status
 fail rather than displaying a misleading count.
 
-The router does not yet obtain its configuration from the coordinator. Configure
-both with identical node addresses and virtual-node counts. There are no
-add-node or remove-node commands yet. The internal `MRC.KEYCOUNT` command is
+There are no add-node or remove-node commands yet. The internal `MRC.KEYCOUNT` command is
 available on storage-node connections without authentication; keep storage
 nodes and the coordinator on a trusted network.

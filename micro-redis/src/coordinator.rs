@@ -14,12 +14,26 @@ use crate::Client;
 /// A fixed initial membership configuration.
 pub struct Coordinator {
     nodes: Vec<String>,
+    virtual_nodes: usize,
+    epoch: i64,
 }
 
 impl Coordinator {
     pub fn new(nodes: Vec<String>, virtual_nodes: usize) -> Result<Self, RingError> {
         HashRing::new(&nodes, virtual_nodes)?;
-        Ok(Self { nodes })
+        Ok(Self {
+            nodes,
+            virtual_nodes,
+            epoch: 0,
+        })
+    }
+
+    fn ring(&self) -> Frame {
+        Frame::Array(vec![
+            Frame::Integer(self.epoch),
+            Frame::bulk(self.virtual_nodes.to_string()),
+            Frame::Array(self.nodes.iter().cloned().map(Frame::bulk).collect()),
+        ])
     }
 
     async fn status(&self) -> io::Result<Frame> {
@@ -45,7 +59,7 @@ impl Coordinator {
             }
         }
         Ok(Frame::Array(vec![
-            Frame::Integer(0),
+            Frame::Integer(self.epoch),
             Frame::bulk("idle"),
             Frame::Array(nodes),
         ]))
@@ -106,10 +120,67 @@ async fn serve(socket: TcpStream, coordinator: &Coordinator) -> io::Result<()> {
                     }
                 }
             }
-            _ => Frame::error("ERR expected STATUS with no arguments"),
+            Frame::Array(items) if matches!(items.as_slice(), [Frame::Bulk(command)] if command.eq_ignore_ascii_case(b"RING")) => {
+                coordinator.ring()
+            }
+            _ => Frame::error("ERR expected STATUS or RING with no arguments"),
         };
         conn.write_frame(&reply).await?;
     }
+}
+
+/// A ring and its coordinator epoch, captured at one point in time.
+pub struct RingView {
+    pub epoch: i64,
+    pub ring: HashRing,
+}
+
+/// Fetch and validate the coordinator's current ring.
+pub async fn fetch_ring(address: &str) -> io::Result<RingView> {
+    let mut client = Client::connect(address).await?;
+    parse_ring_response(client.command(["RING"]).await?)
+}
+
+fn parse_ring_response(response: Frame) -> io::Result<RingView> {
+    if let Frame::Error(message) = &response {
+        return Err(io::Error::other(message.clone()));
+    }
+    let Frame::Array(items) = response else {
+        return Err(invalid_ring());
+    };
+    let [Frame::Integer(epoch), Frame::Bulk(virtual_nodes), Frame::Array(nodes)] = items.as_slice()
+    else {
+        return Err(invalid_ring());
+    };
+    if *epoch < 0 {
+        return Err(invalid_ring());
+    }
+    let virtual_nodes = std::str::from_utf8(virtual_nodes)
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .ok_or_else(invalid_ring)?;
+    let nodes = nodes
+        .iter()
+        .map(|node| match node {
+            Frame::Bulk(address) => std::str::from_utf8(address)
+                .map(str::to_owned)
+                .map_err(|_| invalid_ring()),
+            _ => Err(invalid_ring()),
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let ring = HashRing::new(&nodes, virtual_nodes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(RingView {
+        epoch: *epoch,
+        ring,
+    })
+}
+
+fn invalid_ring() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid coordinator ring response",
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -177,4 +248,41 @@ fn invalid_status() -> io::Error {
         io::ErrorKind::InvalidData,
         "invalid coordinator status response",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring_response(epoch: i64, virtual_nodes: &str, nodes: &[&str]) -> Frame {
+        Frame::Array(vec![
+            Frame::Integer(epoch),
+            Frame::bulk(virtual_nodes.to_owned()),
+            Frame::Array(
+                nodes
+                    .iter()
+                    .map(|node| Frame::bulk((*node).to_owned()))
+                    .collect(),
+            ),
+        ])
+    }
+
+    #[test]
+    fn rejects_invalid_ring_responses() {
+        for response in [
+            Frame::Null,
+            ring_response(-1, "10", &["node"]),
+            ring_response(0, "0", &["node"]),
+            ring_response(0, "bad", &["node"]),
+            ring_response(0, "10", &[]),
+            ring_response(0, "10", &["node", "node"]),
+        ] {
+            assert!(parse_ring_response(response).is_err());
+        }
+        assert!(parse_ring_response(Frame::error("ERR unavailable"))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unavailable"));
+    }
 }

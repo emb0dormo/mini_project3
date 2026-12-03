@@ -1,7 +1,7 @@
 use std::io;
 
 use clap::Parser;
-use micro_redis::{ring::HashRing, router};
+use micro_redis::{coordinator::fetch_ring, router};
 use tokio::net::TcpListener;
 
 /// Route RESP commands to a fixed set of Micro-Redis storage nodes.
@@ -12,24 +12,25 @@ struct Args {
     #[arg(long, default_value = "127.0.0.1:6379")]
     bind: String,
 
-    /// Storage node address, repeated for each node.
-    #[arg(long, required = true)]
-    node: Vec<String>,
-
-    /// Number of virtual nodes per storage node.
-    #[arg(long, default_value_t = 100)]
-    virtual_nodes: usize,
+    /// Coordinator address and port.
+    #[arg(long, default_value = "127.0.0.1:7000")]
+    coordinator: String,
 }
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let args = Args::parse();
-    let ring = HashRing::new(&args.node, args.virtual_nodes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    let view = fetch_ring(&args.coordinator).await.map_err(|error| {
+        io::Error::new(error.kind(), format!("fetching coordinator ring: {error}"))
+    })?;
     let listener = TcpListener::bind(&args.bind).await?;
-    eprintln!("static router listening on {}", listener.local_addr()?);
+    eprintln!(
+        "static router listening on {}, ring epoch {}",
+        listener.local_addr()?,
+        view.epoch
+    );
     tokio::select! {
-        result = router::run(listener, ring) => result,
+        result = router::run(listener, view.ring) => result,
         _ = tokio::signal::ctrl_c() => {
             eprintln!("shutting down");
             Ok(())
