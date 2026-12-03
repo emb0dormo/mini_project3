@@ -67,6 +67,10 @@ The code is in `src/`:
   `with_data` operates on a cloned map so its changes can be journaled; this may
   hold the database lock for a long time. The journal is unbounded and capture
   does not freeze or transfer keys, so it is not yet suitable for live migration.
+- *Destination staging* (`staging.rs`) holds and validates local transfer
+  images separately from the serving key space. Sealing relies on a complete
+  baseline and final watermark supplied by the caller; it does not install or
+  activate data. Its memory use is unbounded.
 - *Talking to other servers* (a router forwarding to a node, or one node to another) can use `Client`, or the [redis](https://docs.rs/redis) crate if you prefer.
 
 ## Tests

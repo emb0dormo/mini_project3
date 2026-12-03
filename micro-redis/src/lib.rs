@@ -8,6 +8,7 @@
 //! - [`client`]: a minimal client, for talking to other servers.
 //! - [`ring`]: consistent hashing for cluster key placement.
 //! - [`routing`]: in-memory routing views for interval transfers.
+//! - [`staging`]: inactive destination images for interval transfers.
 //! - [`router`]: a router for a fixed set of storage nodes.
 //! - [`coordinator`]: static cluster status and control protocol.
 
@@ -21,6 +22,7 @@ pub mod ring;
 pub mod routing;
 pub mod router;
 pub mod server;
+pub mod staging;
 
 pub use client::Client;
 pub use db::Db;

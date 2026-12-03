@@ -83,6 +83,11 @@ freeze, transfer, or hand off data. Its journal is unbounded, and capture can
 hold the global database lock for long operations; it is not ready for live
 migration.
 
+An in-memory destination staging primitive can order and seal captured images,
+but it is not connected to a storage node or network transfer and does not
+activate staged data. Staging also retains its input images in memory without
+a bound.
+
 ### Fixed-membership coordinator
 
 With the coordinator running, inspect status:

@@ -112,6 +112,13 @@ when there are no intervals to transfer.
   enumeration, value cloning, and `with_data` during capture can hold the
   global database lock for a long time. Do not enable it for live membership
   until these limits and the steps below are addressed.
+- Local destination staging accepts reordered and duplicate images and can
+  seal after checking the supplied baseline list and journal watermark. It
+  trusts the caller to supply the complete baseline and a final watermark;
+  no source freeze currently provides that guarantee. Staging is unbounded,
+  isolated from the serving database, and does not install or activate data.
+  A future network protocol must associate each staging area and its messages
+  with the correct transfer ID and reject stale transfers.
 - Guard capture cancellation and synchronize ownership checks, writes, journal
   recording, and interval freezing before connecting capture to a handoff.
 - Implement coordinator publication and synchronized node updates for
