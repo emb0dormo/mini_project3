@@ -70,6 +70,9 @@ The current coordinator and storage nodes still use fixed membership and do not
 perform live updates or migration. The router's refresh behavior is tested with
 simulated epoch changes; do not change membership while data is in use.
 
+The [proposed migration protocol](docs/migration-protocol.md) explains the
+planned ownership handoff and its limitations; it is not implemented yet.
+
 ### Fixed-membership coordinator
 
 With the coordinator running, inspect status:

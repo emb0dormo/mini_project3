@@ -1,0 +1,116 @@
+# Proposed Live Migration Protocol
+
+This is a design, not an implemented feature. The executable model in
+`micro-redis/tests/migration_model.rs` checks selected ordering scenarios; it
+does not prove that the eventual TCP implementation is correct.
+
+## Goal and assumptions
+
+Move one hash interval from source S to destination D without losing
+acknowledged writes, serving the same key on two nodes, or stopping commands
+outside that interval. Membership changes are serialized. Processes do not
+crash, and messages are delivered, although they may be slow. The current
+supported commands do not delete keys.
+
+The coordinator compares the old and desired consistent-hash rings. Using the
+union of their distinct vnode boundaries and the ring's existing collision
+ordering, it computes intervals `(previous, boundary]` and identifies each
+interval whose owner changes. Wraparound and equal-position vnode collisions
+must use the same ordering as key lookup. It moves intervals one at a time.
+
+## Routing during a membership change
+
+Until every interval has moved, neither the old nor the final ring alone
+describes ownership. The coordinator must publish an **effective routing view**:
+the old and desired rings plus the set of intervals already transferred.
+Each interval's effective owner is S before its cutover and D afterwards.
+The view has a monotonically increasing epoch; publishing a changed view
+always uses a new epoch. When the last interval finishes, the effective view
+is the desired ring.
+
+Routers and storage nodes must understand this view before migration is
+enabled. Current `RING` responses only describe one ring and cannot express
+it. Nodes must keep the ownership decisions for intervals they have moved even
+if other nodes or routers have older views. A node may refuse an older view, but
+must never resume serving an interval after it has retired it.
+
+## Transfer one interval
+
+1. **Prepare.** The coordinator identifies S and D and reserves a unique
+   transfer ID and the next routing epoch. D prepares an inactive, empty
+   staging area for this interval. S begins journaling changes for the
+   interval. Starting the journal and capturing the list of existing keys
+   must be atomic with respect to writes. A key created after this point is
+   included through the journal even if it was absent from the initial list.
+2. **Copy while live.** S continues to serve the interval. Each successful
+   write updates the value and appends its complete post-write image to the
+   journal under the same synchronization, before acknowledging the client.
+   The journal assigns a strictly increasing sequence number within the
+   transfer. S copies each initially listed key with its latest per-key
+   sequence, plus journal images. Images include type and complete string or
+   list value. D stages images but does not serve them.
+3. **Catch up.** D applies an image only if its sequence is newer than the
+   staged version of that key; an equal sequence is an idempotent duplicate.
+   This prevents a delayed snapshot from replacing a newer journal image and
+   avoids replaying a list push twice. S sends journal records until D is nearly
+   caught up. Existing keys not modified since prepare use baseline sequence
+   zero.
+4. **Freeze and seal.** S atomically freezes the entire interval, including
+   keys that do not yet exist. Requests in the interval wait or receive an
+   explicit retryable *not executed* response. Writes completed before the
+   freeze have their images in the journal. S sends all remaining records
+   through the freeze watermark. D confirms receipt of every baseline key and
+   all journal records through that watermark, then seals the transfer and
+   rejects further images for its ID. No network operation is awaited while
+   holding a database lock.
+5. **Handoff.** S atomically retires the interval and refuses subsequent
+   requests for it, reporting the reserved epoch. Only after S confirms
+   retirement does D activate the sealed interval. The coordinator then
+   publishes the new effective routing view at that epoch. Old routers sent to
+   S refresh and retry; requests received during freeze wait or retry without
+   being executed twice. During the gap between retirement and publication,
+   routers may have to wait for the coordinator's new view.
+6. **Finish.** Once cutover is published, S can discard its inactive copy and
+   transfer journal. Proceed to the next interval. `add-node` or `remove-node`
+   returns successfully only after every affected interval has moved and the
+   final view is published. A removed node is then safe to shut down.
+
+## Safety argument
+
+- **Acknowledged writes survive:** each acknowledged write before freeze is in
+  S's state and in its journal. The destination confirms all baseline images
+  and every journal entry through the freeze watermark before activation.
+  Versioned full images ensure delayed or duplicate messages cannot rewind
+  state or duplicate a list push. Writes during freeze are not executed; they
+  can be retried after cutover.
+- **At most one active owner:** D's staging data cannot serve clients. S
+  retires before D activates, so there may be a short interval with no
+  serving owner, but not one with two. S's old data after cutover is inactive.
+- **Stale routers:** S refuses requests once frozen or retired. Routers wait
+  on a not-executed freeze response and refresh on an ownership refusal.
+  A request with an unknown outcome after a network failure must not be
+  blindly retried.
+- **Unrelated keys:** ownership and the freeze apply only to the selected
+  interval; unrelated key operations continue. Implementation must avoid long
+  global critical sections and must not hold locks across network operations.
+
+## Work required before implementation is safe
+
+- Replace the fixed `RingView` with the effective routing view and define
+  versioned internal messages, including a retryable freeze response.
+- Allow an empty joining node to prepare for a transfer before it appears in
+  the active ring; the current storage-node startup rejects nonmembers.
+- Make ownership checking, data mutation, journal append, and the freeze fence
+  properly synchronized. The current separate ownership check and global
+  database mutex do **not** implement this protocol.
+- Implement bounded/batched key enumeration and snapshotting. The current
+  global database lock and cloning a large list can delay unrelated keys;
+  address this before claiming the nonmoving-key latency requirement.
+- Define journal buffering/backpressure and verify all baseline keys and
+  sequence numbers are received before sealing. Slow networks and large
+  remaining deltas can extend a freeze; measure moving and nonmoving p50/p99
+  latency rather than claiming a fixed bound.
+- Test repeated add/remove, new keys created during copying and freezing,
+  string and list overwrites, stale and paused routers, duplicate or reordered
+  transfer messages, wraparound intervals, and concurrent client traffic.
+  Then run `mrc-check` and record results.
