@@ -36,7 +36,7 @@ fn empty_capture_freezes_at_zero_and_rejects_missing_keys() {
         ..interval()
     };
     db.begin_capture("transfer".into(), full_ring).unwrap();
-    assert_eq!(db.freeze_capture("transfer"), Ok(0));
+    assert_eq!(db.freeze_capture("transfer").unwrap().watermark, 0);
     assert_eq!(db.get(b"missing"), Err(DbError::Frozen));
     assert_eq!(db.capture_journal("transfer", 0, 10).unwrap().len(), 0);
 }
@@ -85,8 +85,9 @@ async fn frozen_interval_rejects_storage_requests_without_mutation() {
         Frame::Integer(1)
     );
     assert_eq!(db.freeze_capture("wrong"), Err(CaptureError::WrongId));
-    assert_eq!(db.freeze_capture("transfer"), Ok(2));
-    assert_eq!(db.freeze_capture("transfer"), Ok(2));
+    let freeze = db.freeze_capture("transfer").unwrap();
+    assert_eq!(freeze.watermark, 2);
+    assert_eq!(db.freeze_capture("transfer"), Ok(freeze));
     assert_eq!(db.cancel_capture("transfer"), Err(CaptureError::Frozen));
 
     for args in [
@@ -144,7 +145,7 @@ async fn frozen_interval_rejects_storage_requests_without_mutation() {
     for image in journal {
         staging.journal(image).unwrap();
     }
-    staging.seal(2).unwrap();
+    staging.seal(freeze.watermark).unwrap();
     let images = staging.sealed_images().unwrap();
     assert_eq!(
         images.get(b"moving".as_slice()).unwrap().value,
@@ -187,7 +188,7 @@ fn freeze_waits_for_in_progress_internal_mutation() {
     started_rx.recv().unwrap();
     release_tx.send(()).unwrap();
     writer.join().unwrap();
-    assert_eq!(freezer.join().unwrap(), 1);
+    assert_eq!(freezer.join().unwrap().watermark, 1);
     let journal = db.capture_journal("race", 0, 10).unwrap();
     assert_eq!(journal.len(), 1);
     assert_eq!(journal[0].value, Some(Value::Str("value".into())));
@@ -226,20 +227,87 @@ fn freeze_watermark_includes_every_successful_concurrent_write() {
         })
         .collect();
     start.wait();
-    let watermark = db.freeze_capture("race").unwrap();
+    let freeze = db.freeze_capture("race").unwrap();
     for thread in threads {
         thread.join().unwrap();
     }
-    assert_eq!(watermark, 1 + successful.load(Ordering::SeqCst) as u64);
+    assert_eq!(
+        freeze.watermark,
+        1 + successful.load(Ordering::SeqCst) as u64
+    );
     let journal = db.capture_journal("race", 0, 500).unwrap();
-    assert_eq!(journal.len() as u64, watermark);
+    assert_eq!(journal.len() as u64, freeze.watermark);
     for (index, image) in journal.iter().enumerate() {
         assert_eq!(image.sequence, (index + 1) as u64);
         assert!(matches!(&image.value, Some(Value::List(values)) if values.len() == index + 1));
     }
-    assert_eq!(db.freeze_capture("race"), Ok(watermark));
+    assert_eq!(db.freeze_capture("race"), Ok(freeze));
     assert_eq!(
         db.push("list".into(), vec!["late".into()], End::Right),
         Err(DbError::Frozen)
     );
+}
+
+#[test]
+fn resume_preserves_the_journal_and_rejects_stale_freeze_points() {
+    let db = Db::new();
+    let full_ring = Interval {
+        start_exclusive: 0,
+        end_inclusive: 0,
+        ..interval()
+    };
+    db.set("key".into(), "original".into()).unwrap();
+    db.begin_capture("transfer".into(), full_ring.clone())
+        .unwrap();
+    db.set("key".into(), "first".into()).unwrap();
+    let first = db.freeze_capture("transfer").unwrap();
+    assert_eq!(first.watermark, 1);
+    assert_eq!(
+        db.resume_capture("wrong", first),
+        Err(CaptureError::WrongId)
+    );
+    assert_eq!(db.get(b"key"), Err(DbError::Frozen));
+    db.resume_capture("transfer", first).unwrap();
+    assert_eq!(
+        db.resume_capture("transfer", first),
+        Err(CaptureError::NotFrozen)
+    );
+
+    let second = db.freeze_capture("transfer").unwrap();
+    assert_eq!(second.watermark, first.watermark);
+    assert_ne!(second.generation, first.generation);
+    assert_eq!(
+        db.resume_capture("transfer", first),
+        Err(CaptureError::StaleFreeze)
+    );
+    assert_eq!(db.set("key".into(), "blocked".into()), Err(DbError::Frozen));
+    db.resume_capture("transfer", second).unwrap();
+    db.set("key".into(), "second".into()).unwrap();
+    db.set("new".into(), "created".into()).unwrap();
+    let third = db.freeze_capture("transfer").unwrap();
+    assert_eq!(third.watermark, 3);
+    let journal = db.capture_journal("transfer", 0, 10).unwrap();
+    assert_eq!(
+        journal
+            .iter()
+            .map(|image| image.sequence)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    assert_eq!(db.capture_snapshot("transfer", b"key").unwrap(), journal[1]);
+
+    db.resume_capture("transfer", third).unwrap();
+    db.cancel_capture("transfer").unwrap();
+    assert_eq!(
+        db.resume_capture("transfer", third),
+        Err(CaptureError::NotActive)
+    );
+    db.begin_capture("transfer".into(), full_ring).unwrap();
+    let next_capture = db.freeze_capture("transfer").unwrap();
+    assert_ne!(third.generation, next_capture.generation);
+    assert_eq!(
+        db.resume_capture("transfer", third),
+        Err(CaptureError::StaleFreeze)
+    );
+    assert_eq!(db.get(b"key"), Err(DbError::Frozen));
 }

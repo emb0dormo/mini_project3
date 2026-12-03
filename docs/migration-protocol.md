@@ -110,8 +110,13 @@ when there are no intervals to transfer.
 - The database can capture baseline keys and versioned write images locally
   and freeze the interval under the database lock, producing a final journal
   watermark. Requests for frozen keys are refused without execution;
-  `with_data` is rejected entirely while frozen. Frozen captures cannot be
-  cancelled or resumed yet. There is no network transfer or handoff. Routers
+  `with_data` is rejected entirely while frozen. Local resume requires the
+  current freeze point, preserves the journal, and invalidates the old
+  watermark. Its generation prevents stale resumes during this process's
+  lifetime, including after reuse of a capture ID. The caller must discard
+  staging from that freeze and must not resume after ownership handoff; these
+  conditions are not enforced across nodes. Frozen captures cannot be
+  cancelled. There is no network transfer or handoff. Routers
   retry `MRC.FROZEN`, but a retry can continue indefinitely after a client
   disconnects. The capture journal is unbounded;
   enumeration, value cloning, and `with_data` during capture can hold the
@@ -124,8 +129,9 @@ when there are no intervals to transfer.
   isolated from the serving database, and does not install or activate data.
   A future network protocol must associate each staging area and its messages
   with the correct transfer ID and reject stale transfers.
-- Define safe capture abort, retirement, and cleanup lifecycle transitions
-  before connecting capture to a handoff.
+- Coordinate staging invalidation with resume, and define safe abort,
+  retirement, cleanup, and restart lifecycle transitions before connecting
+  capture to a handoff. Freeze generations are not persisted across restarts.
 - Implement coordinator publication and synchronized node updates for
   transitional views, define versioned internal transfer messages, and handle
   disconnected clients during frozen-request retries.

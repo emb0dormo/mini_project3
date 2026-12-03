@@ -58,6 +58,7 @@ pub struct Db {
 struct State {
     data: HashMap<Bytes, Value>,
     capture: Option<Capture>,
+    last_freeze_generation: u64,
 }
 
 struct Capture {
@@ -66,7 +67,14 @@ struct Capture {
     baseline: HashSet<Bytes>,
     versions: HashMap<Bytes, u64>,
     journal: Vec<CapturedImage>,
-    frozen: bool,
+    frozen: Option<FreezePoint>,
+}
+
+/// Identifies one frozen period and its final journal sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreezePoint {
+    pub generation: u64,
+    pub watermark: u64,
 }
 
 /// A full value after a write, or a tombstone if an internal mutation removed it.
@@ -87,6 +95,9 @@ pub enum CaptureError {
     InvalidCursor,
     ZeroLimit,
     Frozen,
+    NotFrozen,
+    StaleFreeze,
+    FreezeGenerationExhausted,
 }
 
 impl fmt::Display for CaptureError {
@@ -100,6 +111,9 @@ impl fmt::Display for CaptureError {
             Self::InvalidCursor => write!(f, "journal cursor is beyond the latest sequence"),
             Self::ZeroLimit => write!(f, "journal page limit must be greater than zero"),
             Self::Frozen => write!(f, "a frozen capture cannot be cancelled"),
+            Self::NotFrozen => write!(f, "capture is not frozen"),
+            Self::StaleFreeze => write!(f, "freeze point does not match the current freeze"),
+            Self::FreezeGenerationExhausted => write!(f, "freeze generation is exhausted"),
         }
     }
 }
@@ -109,7 +123,7 @@ impl Error for CaptureError {}
 impl State {
     fn check_keys<'a>(&self, keys: impl IntoIterator<Item = &'a [u8]>) -> Result<(), DbError> {
         if let Some(capture) = &self.capture {
-            if capture.frozen
+            if capture.frozen.is_some()
                 && keys.into_iter().any(|key| capture.interval.contains(xxh3_64(key)))
             {
                 return Err(DbError::Frozen);
@@ -245,7 +259,7 @@ impl Db {
         f: impl FnOnce(&mut HashMap<Bytes, Value>) -> R,
     ) -> Result<R, DbError> {
         let mut state = self.lock();
-        if state.capture.as_ref().map_or(false, |capture| capture.frozen) {
+        if state.capture.as_ref().map_or(false, |capture| capture.frozen.is_some()) {
             return Err(DbError::Frozen);
         }
         if state.capture.is_none() {
@@ -292,7 +306,7 @@ impl Db {
             baseline: keys.iter().cloned().collect(),
             versions: HashMap::new(),
             journal: Vec::new(),
-            frozen: false,
+            frozen: None,
         });
         Ok(keys)
     }
@@ -325,22 +339,51 @@ impl Db {
         Ok(capture.journal[index..].iter().take(limit).cloned().collect())
     }
 
-    /// Freeze the interval and return the final journal sequence.
-    /// Repeating the operation for the same capture returns the same watermark.
-    pub fn freeze_capture(&self, id: &str) -> Result<u64, CaptureError> {
+    /// Freeze the interval and return its identity and journal sequence.
+    /// Repeating the operation while frozen returns the same freeze point.
+    /// Resuming invalidates this watermark as a final handoff boundary.
+    pub fn freeze_capture(&self, id: &str) -> Result<FreezePoint, CaptureError> {
+        let mut state = self.lock();
+        let capture = state.capture(id)?;
+        if let Some(point) = capture.frozen {
+            return Ok(point);
+        }
+        let watermark = u64::try_from(capture.journal.len())
+            .expect("journal length must fit in u64");
+        let generation = state
+            .last_freeze_generation
+            .checked_add(1)
+            .ok_or(CaptureError::FreezeGenerationExhausted)?;
+        let point = FreezePoint { generation, watermark };
+        state.last_freeze_generation = generation;
+        state.capture.as_mut().expect("capture was validated").frozen = Some(point);
+        Ok(point)
+    }
+
+    /// Resume a local capture without discarding its journal.
+    ///
+    /// The caller must discard any staged or sealed data from this freeze.
+    /// This primitive must not be used after ownership has been handed off.
+    pub fn resume_capture(&self, id: &str, point: FreezePoint) -> Result<(), CaptureError> {
         let mut state = self.lock();
         let capture = state.capture.as_mut().ok_or(CaptureError::NotActive)?;
         if capture.id != id {
             return Err(CaptureError::WrongId);
         }
-        capture.frozen = true;
-        Ok(u64::try_from(capture.journal.len()).expect("journal length must fit in u64"))
+        match capture.frozen {
+            None => Err(CaptureError::NotFrozen),
+            Some(current) if current != point => Err(CaptureError::StaleFreeze),
+            Some(_) => {
+                capture.frozen = None;
+                Ok(())
+            }
+        }
     }
 
     /// Cancel an unfrozen local capture. No ownership handoff is implemented.
     pub fn cancel_capture(&self, id: &str) -> Result<(), CaptureError> {
         let mut state = self.lock();
-        if state.capture(id)?.frozen {
+        if state.capture(id)?.frozen.is_some() {
             return Err(CaptureError::Frozen);
         }
         state.capture = None;
@@ -419,6 +462,19 @@ mod tests {
             destination: "destination".into(),
             transferred: false,
         }
+    }
+
+    #[test]
+    fn exhausted_freeze_generation_does_not_change_capture() {
+        let db = Db::new();
+        db.begin_capture("transfer".into(), full_ring()).unwrap();
+        db.lock().last_freeze_generation = u64::MAX;
+        assert_eq!(
+            db.freeze_capture("transfer"),
+            Err(CaptureError::FreezeGenerationExhausted)
+        );
+        db.set(b("key"), b("value")).unwrap();
+        assert_eq!(db.capture_journal("transfer", 0, 10).unwrap().len(), 1);
     }
 
     #[test]

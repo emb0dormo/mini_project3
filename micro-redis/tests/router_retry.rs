@@ -32,6 +32,8 @@ async fn real_frozen_storage_waits_while_unrelated_keys_work() {
     let node = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let node_address = node.local_addr().unwrap().to_string();
     let db = Db::new();
+    db.push("moving".into(), vec!["before".into()], End::Right)
+        .unwrap();
     db.begin_capture(
         "transfer".into(),
         Interval {
@@ -43,7 +45,7 @@ async fn real_frozen_storage_waits_while_unrelated_keys_work() {
         },
     )
     .unwrap();
-    db.freeze_capture("transfer").unwrap();
+    let freeze = db.freeze_capture("transfer").unwrap();
     tokio::spawn(server::run(node, db.clone()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let router_address = listener.local_addr().unwrap();
@@ -52,7 +54,8 @@ async fn real_frozen_storage_waits_while_unrelated_keys_work() {
         HashRing::new(&[node_address], 100).unwrap(),
     ));
     let mut moving = Client::connect(router_address).await.unwrap();
-    let mut pending = tokio::spawn(async move { moving.command(["SET", "moving", "value"]).await });
+    let mut pending =
+        tokio::spawn(async move { moving.command(["RPUSH", "moving", "once"]).await });
     assert!(
         tokio::time::timeout(Duration::from_millis(150), &mut pending)
             .await
@@ -70,7 +73,21 @@ async fn real_frozen_storage_waits_while_unrelated_keys_work() {
         Frame::ok()
     );
     assert!(db.capture_journal("transfer", 0, 10).unwrap().is_empty());
-    pending.abort();
+    db.resume_capture("transfer", freeze).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        Frame::Integer(2)
+    );
+    assert_eq!(
+        db.lrange(b"moving", 0, -1).unwrap(),
+        vec![Bytes::from_static(b"before"), Bytes::from_static(b"once")]
+    );
+    assert_eq!(db.freeze_capture("transfer").unwrap().watermark, 1);
+    assert_eq!(db.capture_journal("transfer", 0, 10).unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -84,7 +84,8 @@ keys, versioned write images, and a final journal watermark. A frozen key
 request is refused with `MRC.FROZEN`. Freeze is not connected to the coordinator,
 and there is no transfer or handoff. Its journal is unbounded, and capture can
 hold the global database lock for long operations; it is not ready for live
-migration.
+migration. A local resume keeps the journal but invalidates the previous freeze
+watermark; it must not be used after ownership handoff.
 
 An in-memory destination staging primitive can order and seal captured images,
 but it is not connected to a storage node or network transfer and does not

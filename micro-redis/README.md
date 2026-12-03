@@ -68,8 +68,11 @@ The code is in `src/`:
   hold the database lock for a long time. A local freeze rejects key operations
   inside the interval and returns a journal watermark; `with_data` is rejected
   entirely while frozen. Key operations and `with_data` return `DbError` on
-  refusal. Frozen captures cannot currently be cancelled or resumed. The
-  journal is unbounded, and no transfer or handoff is implemented.
+  refusal. A freeze point includes a process-local generation; resuming requires
+  the current point and preserves the journal. Resuming invalidates that
+  watermark and requires the caller to discard any staging from that freeze.
+  Frozen captures cannot be cancelled. The journal is unbounded, and no
+  transfer or handoff is implemented.
 - *Destination staging* (`staging.rs`) holds and validates local transfer
   images separately from the serving key space. Sealing relies on a complete
   baseline and final watermark supplied by the caller; it does not install or
