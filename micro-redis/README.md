@@ -7,7 +7,7 @@ It differs from Mini 2 in a few ways that match Mini 3. `BLPOP`/`BRPOP` are gone
 ## Running it
 
 ```bash
-cargo run --release -- --port 6379
+cargo run --release --bin micro-redis -- --port 6379
 ```
 
 `--bind 0.0.0.0` accepts connections from other machines; the default is `127.0.0.1`. Then talk to it with `redis-cli`:

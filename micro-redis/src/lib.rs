@@ -7,6 +7,7 @@
 //! - [`server`]: the accept loop.
 //! - [`client`]: a minimal client, for talking to other servers.
 //! - [`ring`]: consistent hashing for cluster key placement.
+//! - [`router`]: a router for a fixed set of storage nodes.
 
 pub mod client;
 pub mod cmd;
@@ -14,6 +15,7 @@ pub mod connection;
 pub mod db;
 pub mod resp;
 pub mod ring;
+pub mod router;
 pub mod server;
 
 pub use client::Client;

@@ -24,5 +24,28 @@ Each crate's README explains how to use it.
 using xxh3-64 (seed 0) on raw key bytes and a configurable number of virtual
 nodes per address. Virtual-node positions hash the address bytes followed by
 the vnode index as an eight-byte big-endian integer. Ring members must be
-nonempty and unique. This is a foundation only; the cluster processes and
-live migration are not implemented yet.
+nonempty and unique. This is a foundation only; the coordinator, ownership
+checks
+
+### Static router
+
+The `router` binary forwards commands across a fixed list of running
+`micro-redis` nodes. For example, start two nodes in separate terminals:
+
+```bash
+cargo run --release -p micro-redis --bin micro-redis -- --port 7001
+cargo run --release -p micro-redis --bin micro-redis -- --port 7002
+```
+
+Then start the router and connect with `redis-cli`:
+
+```bash
+cargo run --release -p micro-redis --bin router -- --bind 127.0.0.1:6379 --node 127.0.0.1:7001 --node 127.0.0.1:7002 --virtual-nodes 100
+redis-cli -p 6379 SET greeting hello
+redis-cli -p 6379 GET greeting
+```
+
+All routers must use the same node addresses and virtual-node count. This
+preliminary router opens a storage connection per operation and has no
+coordinator, ownership enforcement, or migration; do not change its node list
+while data is in use.
