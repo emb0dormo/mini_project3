@@ -18,9 +18,23 @@ pub enum Value {
     List(VecDeque<Bytes>),
 }
 
-/// The operation was against a key holding the wrong kind of value.
+/// A key-space operation could not execute.
 #[derive(Debug, PartialEq, Eq)]
-pub struct WrongType;
+pub enum DbError {
+    WrongType,
+    Frozen,
+}
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongType => f.write_str("key holds the wrong value type"),
+            Self::Frozen => f.write_str("key is in a frozen interval"),
+        }
+    }
+}
+
+impl Error for DbError {}
 
 /// Which end of a list to push onto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +66,7 @@ struct Capture {
     baseline: HashSet<Bytes>,
     versions: HashMap<Bytes, u64>,
     journal: Vec<CapturedImage>,
+    frozen: bool,
 }
 
 /// A full value after a write, or a tombstone if an internal mutation removed it.
@@ -71,6 +86,7 @@ pub enum CaptureError {
     NotBaseline,
     InvalidCursor,
     ZeroLimit,
+    Frozen,
 }
 
 impl fmt::Display for CaptureError {
@@ -83,6 +99,7 @@ impl fmt::Display for CaptureError {
             Self::NotBaseline => write!(f, "key was not present when capture began"),
             Self::InvalidCursor => write!(f, "journal cursor is beyond the latest sequence"),
             Self::ZeroLimit => write!(f, "journal page limit must be greater than zero"),
+            Self::Frozen => write!(f, "a frozen capture cannot be cancelled"),
         }
     }
 }
@@ -90,6 +107,17 @@ impl fmt::Display for CaptureError {
 impl Error for CaptureError {}
 
 impl State {
+    fn check_keys<'a>(&self, keys: impl IntoIterator<Item = &'a [u8]>) -> Result<(), DbError> {
+        if let Some(capture) = &self.capture {
+            if capture.frozen
+                && keys.into_iter().any(|key| capture.interval.contains(xxh3_64(key)))
+            {
+                return Err(DbError::Frozen);
+            }
+        }
+        Ok(())
+    }
+
     fn record(&mut self, key: Bytes) {
         let Some(capture) = self.capture.as_mut() else { return };
         if !capture.interval.contains(xxh3_64(&key)) {
@@ -126,31 +154,37 @@ impl Db {
         self.data.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>, WrongType> {
-        match self.lock().data.get(key) {
+    pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>, DbError> {
+        let state = self.lock();
+        state.check_keys([key])?;
+        match state.data.get(key) {
             None => Ok(None),
             Some(Value::Str(s)) => Ok(Some(s.clone())),
-            Some(Value::List(_)) => Err(WrongType),
+            Some(Value::List(_)) => Err(DbError::WrongType),
         }
     }
 
     /// Set `key` to a string, replacing whatever it held before.
-    pub fn set(&self, key: Bytes, value: Bytes) {
+    pub fn set(&self, key: Bytes, value: Bytes) -> Result<(), DbError> {
         let mut state = self.lock();
+        state.check_keys([key.as_ref()])?;
         state.data.insert(key.clone(), Value::Str(value));
         state.record(key);
+        Ok(())
     }
 
     /// How many of `keys` exist. A key listed twice counts twice.
-    pub fn exists(&self, keys: &[Bytes]) -> i64 {
+    pub fn exists(&self, keys: &[Bytes]) -> Result<i64, DbError> {
         let data = self.lock();
-        keys.iter().filter(|k| data.data.contains_key(&k[..])).count() as i64
+        data.check_keys(keys.iter().map(|key| key.as_ref()))?;
+        Ok(keys.iter().filter(|k| data.data.contains_key(&k[..])).count() as i64)
     }
 
     /// Push `values` onto the list at `key`, one at a time, creating it if
     /// needed. Returns the list's new length.
-    pub fn push(&self, key: Bytes, values: Vec<Bytes>, end: End) -> Result<i64, WrongType> {
+    pub fn push(&self, key: Bytes, values: Vec<Bytes>, end: End) -> Result<i64, DbError> {
         let mut state = self.lock();
+        state.check_keys([key.as_ref()])?;
         let list = match state.data.entry(key.clone()) {
             Entry::Vacant(e) => match e.insert(Value::List(VecDeque::new())) {
                 Value::List(list) => list,
@@ -158,7 +192,7 @@ impl Db {
             },
             Entry::Occupied(e) => match e.into_mut() {
                 Value::List(list) => list,
-                Value::Str(_) => return Err(WrongType),
+                Value::Str(_) => return Err(DbError::WrongType),
             },
         };
         for v in values {
@@ -174,12 +208,13 @@ impl Db {
 
     /// The elements of the list at `key` from `start` to `stop`, inclusive.
     /// Negative indices count from the end, as in `LRANGE`.
-    pub fn lrange(&self, key: &[u8], start: i64, stop: i64) -> Result<Vec<Bytes>, WrongType> {
+    pub fn lrange(&self, key: &[u8], start: i64, stop: i64) -> Result<Vec<Bytes>, DbError> {
         let data = self.lock();
+        data.check_keys([key])?;
         let list = match data.data.get(key) {
             None => return Ok(vec![]),
             Some(Value::List(list)) => list,
-            Some(Value::Str(_)) => return Err(WrongType),
+            Some(Value::Str(_)) => return Err(DbError::WrongType),
         };
         let len = list.len() as i64;
         let start = if start < 0 { (start + len).max(0) } else { start };
@@ -190,11 +225,13 @@ impl Db {
         Ok(list.range(start as usize..=stop as usize).cloned().collect())
     }
 
-    pub fn llen(&self, key: &[u8]) -> Result<i64, WrongType> {
-        match self.lock().data.get(key) {
+    pub fn llen(&self, key: &[u8]) -> Result<i64, DbError> {
+        let state = self.lock();
+        state.check_keys([key])?;
+        match state.data.get(key) {
             None => Ok(0),
             Some(Value::List(list)) => Ok(list.len() as i64),
-            Some(Value::Str(_)) => Err(WrongType),
+            Some(Value::Str(_)) => Err(DbError::WrongType),
         }
     }
 
@@ -202,10 +239,17 @@ impl Db {
     ///
     /// This is the escape hatch for anything that has to happen atomically
     /// across many keys. Keep `f` quick: every other request waits for it.
-    pub fn with_data<R>(&self, f: impl FnOnce(&mut HashMap<Bytes, Value>) -> R) -> R {
+    /// It is refused while an interval is frozen because `f` may access any key.
+    pub fn with_data<R>(
+        &self,
+        f: impl FnOnce(&mut HashMap<Bytes, Value>) -> R,
+    ) -> Result<R, DbError> {
         let mut state = self.lock();
+        if state.capture.as_ref().map_or(false, |capture| capture.frozen) {
+            return Err(DbError::Frozen);
+        }
         if state.capture.is_none() {
-            return f(&mut state.data);
+            return Ok(f(&mut state.data));
         }
         let mut updated = state.data.clone();
         let result = f(&mut updated);
@@ -219,7 +263,7 @@ impl Db {
         for key in changed {
             state.record(key);
         }
-        result
+        Ok(result)
     }
 
     /// Return the current number of keys without making a data copy.
@@ -228,7 +272,7 @@ impl Db {
     }
 
     /// Start capturing one interval and atomically enumerate its existing keys.
-    /// Capture is local only; it does not freeze or transfer data.
+    /// Capture is local only; it does not transfer data.
     pub fn begin_capture(&self, id: String, interval: Interval) -> Result<Vec<Bytes>, CaptureError> {
         if id.is_empty() {
             return Err(CaptureError::EmptyId);
@@ -248,6 +292,7 @@ impl Db {
             baseline: keys.iter().cloned().collect(),
             versions: HashMap::new(),
             journal: Vec::new(),
+            frozen: false,
         });
         Ok(keys)
     }
@@ -280,10 +325,24 @@ impl Db {
         Ok(capture.journal[index..].iter().take(limit).cloned().collect())
     }
 
-    /// Cancel local capture. No transfer or ownership handoff is implemented.
+    /// Freeze the interval and return the final journal sequence.
+    /// Repeating the operation for the same capture returns the same watermark.
+    pub fn freeze_capture(&self, id: &str) -> Result<u64, CaptureError> {
+        let mut state = self.lock();
+        let capture = state.capture.as_mut().ok_or(CaptureError::NotActive)?;
+        if capture.id != id {
+            return Err(CaptureError::WrongId);
+        }
+        capture.frozen = true;
+        Ok(u64::try_from(capture.journal.len()).expect("journal length must fit in u64"))
+    }
+
+    /// Cancel an unfrozen local capture. No ownership handoff is implemented.
     pub fn cancel_capture(&self, id: &str) -> Result<(), CaptureError> {
         let mut state = self.lock();
-        state.capture(id)?;
+        if state.capture(id)?.frozen {
+            return Err(CaptureError::Frozen);
+        }
         state.capture = None;
         Ok(())
     }
@@ -309,10 +368,10 @@ mod tests {
     fn strings() {
         let db = Db::new();
         assert_eq!(db.get(b"k"), Ok(None));
-        db.set(b("k"), b("v1"));
-        db.set(b("k"), b("v2"));
+        db.set(b("k"), b("v1")).unwrap();
+        db.set(b("k"), b("v2")).unwrap();
         assert_eq!(db.get(b"k"), Ok(Some(b("v2"))));
-        assert_eq!(db.exists(&[b("k"), b("k"), b("nope")]), 2);
+        assert_eq!(db.exists(&[b("k"), b("k"), b("nope")]), Ok(2));
     }
 
     #[test]
@@ -341,14 +400,14 @@ mod tests {
     #[test]
     fn wrong_type() {
         let db = Db::new();
-        db.set(b("s"), b("v"));
+        db.set(b("s"), b("v")).unwrap();
         db.push(b("l"), vec![b("a")], End::Right).unwrap();
-        assert_eq!(db.get(b"l"), Err(WrongType));
-        assert_eq!(db.push(b("s"), vec![b("a")], End::Left), Err(WrongType));
-        assert_eq!(db.lrange(b"s", 0, -1), Err(WrongType));
-        assert_eq!(db.llen(b"s"), Err(WrongType));
+        assert_eq!(db.get(b"l"), Err(DbError::WrongType));
+        assert_eq!(db.push(b("s"), vec![b("a")], End::Left), Err(DbError::WrongType));
+        assert_eq!(db.lrange(b"s", 0, -1), Err(DbError::WrongType));
+        assert_eq!(db.llen(b"s"), Err(DbError::WrongType));
         // SET overwrites any type.
-        db.set(b("l"), b("now a string"));
+        db.set(b("l"), b("now a string")).unwrap();
         assert_eq!(db.get(b"l"), Ok(Some(b("now a string"))));
     }
 
@@ -365,7 +424,7 @@ mod tests {
     #[test]
     fn capture_tracks_baseline_new_keys_and_internal_mutations() {
         let db = Db::new();
-        db.set(b("existing"), b("old"));
+        db.set(b("existing"), b("old")).unwrap();
         db.push(b("list"), vec![b("first")], End::Right).unwrap();
         assert_eq!(
             db.begin_capture("transfer".into(), full_ring()).unwrap(),
@@ -375,9 +434,9 @@ mod tests {
             db.capture_snapshot("transfer", b"existing").unwrap(),
             CapturedImage { key: b("existing"), sequence: 0, value: Some(Value::Str(b("old"))) }
         );
-        db.set(b("existing"), b("new"));
+        db.set(b("existing"), b("new")).unwrap();
         db.push(b("list"), vec![b("second")], End::Right).unwrap();
-        db.set(b("created"), b("value"));
+        db.set(b("created"), b("value")).unwrap();
         assert_eq!(db.capture_snapshot("transfer", b"existing").unwrap().sequence, 1);
         assert_eq!(db.capture_snapshot("transfer", b"created"), Err(CaptureError::NotBaseline));
         let first = db.capture_journal("transfer", 0, 2).unwrap();
@@ -388,13 +447,13 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].sequence, 3);
         assert_eq!(second[0].key, b("created"));
-        assert_eq!(db.push(b("existing"), vec![b("invalid")], End::Right), Err(WrongType));
+        assert_eq!(db.push(b("existing"), vec![b("invalid")], End::Right), Err(DbError::WrongType));
         assert!(db.capture_journal("transfer", 3, 10).unwrap().is_empty());
 
         db.with_data(|data| {
             data.remove(b"existing".as_slice());
             data.insert(b("internal"), Value::Str(b("value")));
-        });
+        }).unwrap();
         let changes = db.capture_journal("transfer", 3, 10).unwrap();
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0], CapturedImage { key: b("existing"), sequence: 4, value: None });
@@ -420,11 +479,11 @@ mod tests {
             ..full_ring()
         };
         assert_ne!(interval.start_exclusive, interval.end_inclusive);
-        db.set(moving.clone(), b("before"));
-        db.set(other.clone(), b("outside"));
+        db.set(moving.clone(), b("before")).unwrap();
+        db.set(other.clone(), b("outside")).unwrap();
         assert_eq!(db.begin_capture("range".into(), interval).unwrap(), vec![moving.clone()]);
-        db.set(other, b("outside-updated"));
-        db.set(moving.clone(), b("after"));
+        db.set(other, b("outside-updated")).unwrap();
+        db.set(moving.clone(), b("after")).unwrap();
         let journal = db.capture_journal("range", 0, 10).unwrap();
         assert_eq!(journal.len(), 1);
         assert_eq!(journal[0].key, moving);
@@ -458,13 +517,13 @@ mod tests {
     #[test]
     fn failed_internal_mutation_does_not_bypass_capture() {
         let db = Db::new();
-        db.set(b("key"), b("original"));
+        db.set(b("key"), b("original")).unwrap();
         db.begin_capture("transfer".into(), full_ring()).unwrap();
         let result = std::panic::catch_unwind(|| {
             db.with_data(|data| {
                 data.insert(b("key"), Value::Str(b("uncommitted")));
                 panic!("test interrupted mutation");
-            });
+            }).unwrap();
         });
         assert!(result.is_err());
         assert_eq!(db.get(b"key"), Ok(Some(b("original"))));

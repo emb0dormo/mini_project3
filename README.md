@@ -77,11 +77,12 @@ this is tested with a simulated coordinator. The actual coordinator still
 publishes only fixed-membership views, and storage nodes do not update their
 view after startup.
 
-The database has a local interval-capture primitive for baseline keys and
-versioned write images. It is not connected to the coordinator and does not
-freeze, transfer, or hand off data. Its journal is unbounded, and capture can
-hold the global database lock for long operations; it is not ready for live
-migration.
+The database has local interval capture and freeze primitives for baseline
+keys, versioned write images, and a final journal watermark. A frozen key
+request is refused with `MRC.FROZEN`; routers do not yet retry this refusal.
+Freeze is not connected to the coordinator, and there is no transfer or
+handoff. Its journal is unbounded, and capture can hold the global database
+lock for long operations; it is not ready for live migration.
 
 An in-memory destination staging primitive can order and seal captured images,
 but it is not connected to a storage node or network transfer and does not

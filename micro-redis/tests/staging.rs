@@ -28,19 +28,20 @@ fn image(key: &'static str, sequence: u64, value: Option<&'static str>) -> Captu
 #[test]
 fn stages_real_capture_with_reordered_and_repeated_delivery() {
     let db = Db::new();
-    db.set("string".into(), "old".into());
+    db.set("string".into(), "old".into()).unwrap();
     db.push("list".into(), vec!["first".into()], End::Right)
         .unwrap();
     let baseline = db.begin_capture("transfer".into(), interval()).unwrap();
     let old_snapshot = db.capture_snapshot("transfer", b"string").unwrap();
-    db.set("string".into(), "new".into());
+    db.set("string".into(), "new".into()).unwrap();
     db.push("list".into(), vec!["second".into()], End::Right)
         .unwrap();
     let list_snapshot = db.capture_snapshot("transfer", b"list").unwrap();
-    db.set("created".into(), "value".into());
+    db.set("created".into(), "value".into()).unwrap();
     db.with_data(|data| {
         data.remove(b"string".as_slice());
-    });
+    })
+    .unwrap();
     let journal = db.capture_journal("transfer", 0, 10).unwrap();
     let mut staging = Staging::new(interval(), baseline).unwrap();
     assert_eq!(staging.sealed_images(), Err(StagingError::NotSealed));

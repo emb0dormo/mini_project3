@@ -6,7 +6,7 @@
 
 use bytes::Bytes;
 
-use crate::db::{Db, End, WrongType};
+use crate::db::{Db, DbError, End};
 use crate::resp::Frame;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,10 +72,9 @@ impl Command {
             Command::Select(_) => Frame::error("ERR DB index is out of range"),
             Command::Get(key) => reply(db.get(&key), |v| v.map_or(Frame::Null, Frame::Bulk)),
             Command::Set(key, value) => {
-                db.set(key, value);
-                Frame::ok()
+                reply(db.set(key, value), |_| Frame::ok())
             }
-            Command::Exists(keys) => Frame::Integer(db.exists(&keys)),
+            Command::Exists(keys) => reply(db.exists(&keys), Frame::Integer),
             Command::Push { key, values, end } => reply(db.push(key, values, end), Frame::Integer),
             Command::LRange { key, start, stop } => reply(db.lrange(&key, start, stop), |items| {
                 Frame::Array(items.into_iter().map(Frame::Bulk).collect())
@@ -89,8 +88,14 @@ impl Command {
     }
 }
 
-fn reply<T>(result: Result<T, WrongType>, ok: impl FnOnce(T) -> Frame) -> Frame {
-    result.map_or_else(|WrongType| Frame::error(WRONGTYPE), ok)
+fn reply<T>(result: Result<T, DbError>, ok: impl FnOnce(T) -> Frame) -> Frame {
+    result.map_or_else(
+        |error| match error {
+            DbError::WrongType => Frame::error(WRONGTYPE),
+            DbError::Frozen => Frame::error("MRC.FROZEN"),
+        },
+        ok,
+    )
 }
 
 /// A request must be an array of bulk strings.

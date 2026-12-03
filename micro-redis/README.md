@@ -65,8 +65,11 @@ The code is in `src/`:
 - *Working with many keys at once* (for example, finding every key in a range of the ring) can use `Db::with_data`, which gives you the whole map under the lock. Keep what you do inside it quick, since every other request waits.
 - *Interval capture* is a local, unfinished migration primitive. During capture,
   `with_data` operates on a cloned map so its changes can be journaled; this may
-  hold the database lock for a long time. The journal is unbounded and capture
-  does not freeze or transfer keys, so it is not yet suitable for live migration.
+  hold the database lock for a long time. A local freeze rejects key operations
+  inside the interval and returns a journal watermark; `with_data` is rejected
+  entirely while frozen. Key operations and `with_data` return `DbError` on
+  refusal. Frozen captures cannot currently be cancelled or resumed. The
+  journal is unbounded, and no transfer or handoff is implemented.
 - *Destination staging* (`staging.rs`) holds and validates local transfer
   images separately from the serving key space. Sealing relies on a complete
   baseline and final watermark supplied by the caller; it does not install or

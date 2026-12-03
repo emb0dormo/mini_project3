@@ -118,8 +118,8 @@ async fn refreshes_stale_ring_and_retries_only_the_refused_requests() {
             .unwrap(),
         Frame::Array(vec![Frame::bulk("item")])
     );
-    assert_eq!(first_db.with_data(|data| data.len()), 0);
-    assert_eq!(second_db.with_data(|data| data.len()), 1);
+    assert_eq!(first_db.key_count(), 0);
+    assert_eq!(second_db.key_count(), 1);
     assert!(requests.load(Ordering::SeqCst) >= 2);
 }
 

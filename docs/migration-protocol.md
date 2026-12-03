@@ -107,20 +107,24 @@ when there are no intervals to transfer.
 
 ## Work required before implementation is safe
 
-- The database can capture baseline keys and versioned write images locally,
-  but has no freeze, transfer, or handoff. Its capture journal is unbounded;
+- The database can capture baseline keys and versioned write images locally
+  and freeze the interval under the database lock, producing a final journal
+  watermark. Requests for frozen keys are refused without execution;
+  `with_data` is rejected entirely while frozen. Frozen captures cannot be
+  cancelled or resumed yet. There is no network transfer or handoff, and
+  routers do not retry `MRC.FROZEN`. The capture journal is unbounded;
   enumeration, value cloning, and `with_data` during capture can hold the
   global database lock for a long time. Do not enable it for live membership
   until these limits and the steps below are addressed.
 - Local destination staging accepts reordered and duplicate images and can
   seal after checking the supplied baseline list and journal watermark. It
-  trusts the caller to supply the complete baseline and a final watermark;
-  no source freeze currently provides that guarantee. Staging is unbounded,
+  trusts the caller to supply the complete baseline and the correct final
+  watermark from the source. Staging is unbounded,
   isolated from the serving database, and does not install or activate data.
   A future network protocol must associate each staging area and its messages
   with the correct transfer ID and reject stale transfers.
-- Guard capture cancellation and synchronize ownership checks, writes, journal
-  recording, and interval freezing before connecting capture to a handoff.
+- Define safe capture abort, retirement, and cleanup lifecycle transitions
+  before connecting capture to a handoff.
 - Implement coordinator publication and synchronized node updates for
   transitional views, and define versioned internal transfer messages,
   including a retryable freeze response.
