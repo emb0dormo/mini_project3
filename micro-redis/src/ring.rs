@@ -1,6 +1,6 @@
 //! Deterministic consistent-hash ring shared by cluster components.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::error::Error;
 use std::fmt;
 
@@ -87,6 +87,17 @@ impl HashRing {
 
     pub(crate) fn positions(&self) -> impl Iterator<Item = u64> + '_ {
         self.virtual_nodes.iter().map(|vnode| vnode.position)
+    }
+
+    pub(crate) fn configuration(&self) -> (Vec<String>, usize) {
+        let nodes: BTreeSet<_> = self.virtual_nodes.iter().map(|vnode| &vnode.node).collect();
+        let first = &self.virtual_nodes[0].node;
+        let count = self
+            .virtual_nodes
+            .iter()
+            .filter(|vnode| &vnode.node == first)
+            .count();
+        (nodes.into_iter().cloned().collect(), count)
     }
 
     pub(crate) fn owner_at(&self, position: u64) -> &str {

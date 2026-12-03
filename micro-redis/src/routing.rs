@@ -98,6 +98,27 @@ impl EffectiveRouting {
         })
     }
 
+    /// Restore a published view without advancing its epoch.
+    pub fn from_transferred(
+        epoch: i64,
+        old: HashRing,
+        desired: &HashRing,
+        transferred: &[usize],
+    ) -> Result<Self, RoutingError> {
+        let mut view = Self::new(epoch, old, desired)?;
+        for &index in transferred {
+            let interval = view
+                .intervals
+                .get_mut(index)
+                .ok_or(RoutingError::InvalidInterval(index))?;
+            if interval.transferred {
+                return Err(RoutingError::AlreadyTransferred(index));
+            }
+            interval.transferred = true;
+        }
+        Ok(view)
+    }
+
     pub fn epoch(&self) -> i64 {
         self.epoch
     }

@@ -27,7 +27,7 @@ async fn main() -> io::Result<()> {
     eprintln!(
         "static router listening on {}, ring epoch {}",
         listener.local_addr()?,
-        view.epoch
+        view.epoch()
     );
     tokio::select! {
         result = router::run_with_coordinator(listener, view, args.coordinator) => result,

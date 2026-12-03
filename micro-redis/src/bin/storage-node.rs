@@ -31,7 +31,7 @@ async fn main() -> io::Result<()> {
     let view = fetch_ring(&args.coordinator).await.map_err(|error| {
         io::Error::new(error.kind(), format!("fetching coordinator ring: {error}"))
     })?;
-    let epoch = view.epoch;
+    let epoch = view.epoch();
     let ownership = Ownership::new(args.address.clone(), view)?;
     let listener = TcpListener::bind(args.bind.as_deref().unwrap_or(&args.address)).await?;
     eprintln!(

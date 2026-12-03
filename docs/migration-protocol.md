@@ -28,19 +28,22 @@ The view has a monotonically increasing epoch; publishing a changed view
 always uses a new epoch. When the last interval finishes, the effective view
 is the desired ring.
 
-Routers and storage nodes must understand this view before migration is
-enabled. Current `RING` responses only describe one ring and cannot express
-it. Nodes must keep the ownership decisions for intervals they have moved even
-if other nodes or routers have older views. A node may refuse an older view, but
-must never resume serving an interval after it has retired it.
+The `RING` protocol can describe either a stable ring or a transition:
+the latter includes each ring's vnode count and node addresses, followed by
+the indices of transferred intervals ordered by inclusive end position.
+Routers and storage nodes can decode this view. The actual coordinator only
+publishes stable rings, and storage nodes do not update their view after startup.
+Before migration is enabled, nodes must retain ownership decisions for
+intervals they have moved even if other nodes or routers have older views.
+A node may refuse an older view, but must never resume serving an interval
+after it has retired it.
 
 `micro_redis::routing::EffectiveRouting` implements the in-memory interval
-calculation and partial owner lookup. It is not connected to the coordinator,
-router, or storage nodes and does not perform transfers. The caller must only
-mark an interval transferred after its handoff. Publishing the initial
-transition view and later replacing it with a final standalone ring must each
-use a fresh epoch when they change the published view, including when there are
-no intervals to transfer.
+calculation and partial owner lookup, but does not perform transfers. The
+caller must only mark an interval transferred after its handoff. Publishing the
+initial transition view and later replacing it with a final standalone ring
+must each use a fresh epoch when they change the published view, including
+when there are no intervals to transfer.
 
 ## Transfer one interval
 
@@ -104,8 +107,9 @@ no intervals to transfer.
 
 ## Work required before implementation is safe
 
-- Replace the fixed `RingView` with the effective routing view and define
-  versioned internal messages, including a retryable freeze response.
+- Implement coordinator publication and synchronized node updates for
+  transitional views, and define versioned internal transfer messages,
+  including a retryable freeze response.
 - Allow an empty joining node to prepare for a transfer before it appears in
   the active ring; the current storage-node startup rejects nonmembers.
 - Make ownership checking, data mutation, journal append, and the freeze fence

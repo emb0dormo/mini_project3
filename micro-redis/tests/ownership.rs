@@ -41,13 +41,13 @@ async fn storage_rejects_wrong_owner_and_router_uses_correct_owner() {
         .map(|address| {
             (0..10_000)
                 .map(|index| format!("key-{index}"))
-                .find(|key| view.ring.owner(key.as_bytes()) == address)
+                .find(|key| view.owner(key.as_bytes()) == address)
                 .unwrap()
         })
         .collect();
     let list_key = (0..10_000)
         .map(|index| format!("list-{index}"))
-        .find(|key| view.ring.owner(key.as_bytes()) == addresses[1])
+        .find(|key| view.owner(key.as_bytes()) == addresses[1])
         .unwrap();
     for (listener, address) in [(first, &addresses[0]), (second, &addresses[1])] {
         let view = coordinator::fetch_ring(&coordinator_address).await.unwrap();
@@ -87,7 +87,11 @@ async fn storage_rejects_wrong_owner_and_router_uses_correct_owner() {
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let router_address = listener.local_addr().unwrap();
-    tokio::spawn(router::run(listener, view.ring));
+    tokio::spawn(router::run_with_coordinator(
+        listener,
+        view,
+        coordinator_address,
+    ));
     let mut client = Client::connect(router_address).await.unwrap();
     assert_eq!(
         request(&mut client, &["SET", &keys[1], "routed"]).await,

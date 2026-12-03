@@ -18,7 +18,7 @@ pub async fn run(listener: TcpListener, ring: HashRing) -> io::Result<()> {
     serve_connections(
         listener,
         RouterState {
-            view: RwLock::new(RingView { epoch: 0, ring }),
+            view: RwLock::new(RingView::stable(0, ring)?),
             coordinator: None,
         },
     )
@@ -139,7 +139,7 @@ async fn forward_for_key(state: &RouterState, key: &[u8], request: &Frame) -> io
     loop {
         let (epoch, owner) = {
             let view = state.view.read().await;
-            (view.epoch, view.ring.owner(key).to_owned())
+            (view.epoch(), view.owner(key).to_owned())
         };
         let reply = forward(&owner, request).await?;
         let Frame::Error(message) = &reply else {
@@ -179,7 +179,7 @@ async fn refresh_for_refusal(
     loop {
         {
             let view = state.view.read().await;
-            if view.epoch > attempted_epoch && view.epoch >= refusal_epoch {
+            if view.epoch() > attempted_epoch && view.epoch() >= refusal_epoch {
                 return ensure_new_owner(&view, key, attempted_owner, refusal_epoch);
             }
         }
@@ -187,18 +187,18 @@ async fn refresh_for_refusal(
         let refreshed = fetch_ring(coordinator).await?;
         {
             let mut view = state.view.write().await;
-            if refreshed.epoch > view.epoch {
+            if refreshed.epoch() > view.epoch() {
                 *view = refreshed;
-            } else if refreshed.epoch == view.epoch && refreshed.ring != view.ring {
+            } else if refreshed.epoch() == view.epoch() && refreshed != *view {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "coordinator returned different rings for the same epoch",
                 ));
             }
-            if view.epoch > attempted_epoch && view.epoch >= refusal_epoch {
+            if view.epoch() > attempted_epoch && view.epoch() >= refusal_epoch {
                 return ensure_new_owner(&view, key, attempted_owner, refusal_epoch);
             }
-            if refusal_epoch <= attempted_epoch && view.epoch <= attempted_epoch {
+            if refusal_epoch <= attempted_epoch && view.epoch() <= attempted_epoch {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "ownership refusal did not advance the ring epoch",
@@ -220,7 +220,7 @@ fn ensure_new_owner(
     previous: &str,
     refusal_epoch: i64,
 ) -> io::Result<()> {
-    if view.epoch == refusal_epoch && view.ring.owner(key) == previous {
+    if view.epoch() == refusal_epoch && view.owner(key) == previous {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "refreshed ring still assigns the key to the refusing node",

@@ -30,7 +30,7 @@ pub struct Ownership {
 
 impl Ownership {
     pub fn new(address: String, view: RingView) -> io::Result<Self> {
-        if !view.ring.contains_node(&address) {
+        if !view.contains_node(&address) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("storage node {address} is not in the coordinator ring"),
@@ -41,9 +41,9 @@ impl Ownership {
 
     fn rejection(&self, command: &Command) -> Option<Frame> {
         let check = |key: &[u8]| {
-            let owner = self.view.ring.owner(key);
+            let owner = self.view.owner(key);
             (owner != self.address).then(|| {
-                Frame::error(format!("MRC.MOVED {} {owner}", self.view.epoch))
+                Frame::error(format!("MRC.MOVED {} {owner}", self.view.epoch()))
             })
         };
         match command {

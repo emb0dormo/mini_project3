@@ -72,10 +72,7 @@ async fn refreshes_stale_ring_and_retries_only_the_refused_requests() {
     ] {
         let ownership = Ownership::new(
             address.clone(),
-            RingView {
-                epoch: 1,
-                ring: new_ring.clone(),
-            },
+            RingView::stable(1, new_ring.clone()).unwrap(),
         )
         .unwrap();
         tokio::spawn(server::run_cluster(listener, db, ownership));
@@ -93,10 +90,7 @@ async fn refreshes_stale_ring_and_retries_only_the_refused_requests() {
     let router_address = listener.local_addr().unwrap();
     tokio::spawn(router::run_with_coordinator(
         listener,
-        RingView {
-            epoch: 0,
-            ring: old_ring,
-        },
+        RingView::stable(0, old_ring).unwrap(),
         coordinator_address,
     ));
 
@@ -155,10 +149,7 @@ async fn rejects_a_refusal_that_cannot_advance_the_ring() {
     let router_address = listener.local_addr().unwrap();
     tokio::spawn(router::run_with_coordinator(
         listener,
-        RingView {
-            epoch: 0,
-            ring: HashRing::new(&[address], 100).unwrap(),
-        },
+        RingView::stable(0, HashRing::new(&[address], 100).unwrap()).unwrap(),
         coordinator_address,
     ));
     let mut client = Client::connect(router_address).await.unwrap();
@@ -192,10 +183,7 @@ async fn does_not_retry_an_ambiguous_network_failure() {
     let router_address = listener.local_addr().unwrap();
     tokio::spawn(router::run_with_coordinator(
         listener,
-        RingView {
-            epoch: 0,
-            ring: HashRing::new(&[node_address], 100).unwrap(),
-        },
+        RingView::stable(0, HashRing::new(&[node_address], 100).unwrap()).unwrap(),
         "127.0.0.1:1".to_owned(),
     ));
     let mut client = Client::connect(router_address).await.unwrap();
@@ -220,14 +208,8 @@ async fn rejects_different_ring_for_same_epoch() {
         .map(|index| format!("different-{index}"))
         .find(|key| new_ring.owner(key.as_bytes()) == addresses[1])
         .unwrap();
-    let ownership = Ownership::new(
-        addresses[0].clone(),
-        RingView {
-            epoch: 1,
-            ring: new_ring,
-        },
-    )
-    .unwrap();
+    let ownership =
+        Ownership::new(addresses[0].clone(), RingView::stable(1, new_ring).unwrap()).unwrap();
     tokio::spawn(server::run_cluster(first, Db::new(), ownership));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let coordinator_address = listener.local_addr().unwrap().to_string();
@@ -242,10 +224,7 @@ async fn rejects_different_ring_for_same_epoch() {
     let router_address = listener.local_addr().unwrap();
     tokio::spawn(router::run_with_coordinator(
         listener,
-        RingView {
-            epoch: 0,
-            ring: HashRing::new(&addresses[..1], 100).unwrap(),
-        },
+        RingView::stable(0, HashRing::new(&addresses[..1], 100).unwrap()).unwrap(),
         coordinator_address,
     ));
     let mut client = Client::connect(router_address).await.unwrap();

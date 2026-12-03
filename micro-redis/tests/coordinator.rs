@@ -98,7 +98,7 @@ async fn router_binary_fetches_coordinator_ring_at_startup() {
     tokio::spawn(coordinator::run(listener, coordinator));
 
     let view = coordinator::fetch_ring(&coordinator_address).await.unwrap();
-    assert_eq!(view.epoch, 0);
+    assert_eq!(view.epoch(), 0);
     let expected = HashRing::new(&addresses, 7).unwrap();
     let default_ring = HashRing::new(&addresses, 100).unwrap();
     let key = (0..10_000)
@@ -106,7 +106,7 @@ async fn router_binary_fetches_coordinator_ring_at_startup() {
         .find(|key| expected.owner(key.as_bytes()) != default_ring.owner(key.as_bytes()))
         .expect("test needs a key sensitive to the virtual-node count");
     let expected_owner = expected.owner(key.as_bytes());
-    assert_eq!(view.ring.owner(key.as_bytes()), expected_owner);
+    assert_eq!(view.owner(key.as_bytes()), expected_owner);
 
     let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let router_address = reserved.local_addr().unwrap().to_string();

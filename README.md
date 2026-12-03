@@ -72,9 +72,10 @@ simulated epoch changes; do not change membership while data is in use.
 
 The [proposed migration protocol](docs/migration-protocol.md) explains the
 planned ownership handoff and its limitations; it is not implemented yet.
-The `micro_redis::routing::EffectiveRouting` type models ownership across
-partially transferred hash intervals, but it is not yet used by the running
-coordinator, routers, or storage nodes.
+Routers and storage nodes can decode a partially transferred routing view;
+this is tested with a simulated coordinator. The actual coordinator still
+publishes only fixed-membership views, and storage nodes do not update their
+view after startup.
 
 ### Fixed-membership coordinator
 
