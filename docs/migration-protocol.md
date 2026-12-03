@@ -34,6 +34,14 @@ it. Nodes must keep the ownership decisions for intervals they have moved even
 if other nodes or routers have older views. A node may refuse an older view, but
 must never resume serving an interval after it has retired it.
 
+`micro_redis::routing::EffectiveRouting` implements the in-memory interval
+calculation and partial owner lookup. It is not connected to the coordinator,
+router, or storage nodes and does not perform transfers. The caller must only
+mark an interval transferred after its handoff. Publishing the initial
+transition view and later replacing it with a final standalone ring must each
+use a fresh epoch when they change the published view, including when there are
+no intervals to transfer.
+
 ## Transfer one interval
 
 1. **Prepare.** The coordinator identifies S and D and reserves a unique

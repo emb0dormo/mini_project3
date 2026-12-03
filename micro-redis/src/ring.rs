@@ -85,7 +85,11 @@ impl HashRing {
         self.virtual_nodes.iter().any(|vnode| vnode.node == address)
     }
 
-    fn owner_at(&self, position: u64) -> &str {
+    pub(crate) fn positions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.virtual_nodes.iter().map(|vnode| vnode.position)
+    }
+
+    pub(crate) fn owner_at(&self, position: u64) -> &str {
         let index = self
             .virtual_nodes
             .partition_point(|vnode| vnode.position < position);
@@ -170,5 +174,62 @@ mod tests {
             }
         }
         assert!(moved > 0);
+    }
+
+    #[test]
+    fn routing_intervals_respect_vnode_collisions_and_wraparound() {
+        use crate::routing::EffectiveRouting;
+
+        let vnode = |position, node: &str| VirtualNode {
+            position,
+            node: node.to_owned(),
+            index: 0,
+        };
+        let old = HashRing {
+            virtual_nodes: vec![vnode(10, "b"), vnode(20, "z")],
+        };
+        let desired = HashRing {
+            virtual_nodes: vec![vnode(10, "a"), vnode(10, "b"), vnode(20, "z")],
+        };
+        let mut view = EffectiveRouting::new(0, old, &desired).unwrap();
+        assert_eq!(view.intervals().len(), 1);
+        assert_eq!(view.intervals()[0].start_exclusive, 20);
+        assert_eq!(view.intervals()[0].end_inclusive, 10);
+        view.mark_transferred(0).unwrap();
+        for position in [0, 10, 21, u64::MAX] {
+            assert_eq!(view.owner_at(position), "a");
+            assert_eq!(desired.owner_at(position), "a");
+        }
+        assert_eq!(view.owner_at(11), "z");
+        assert_eq!(view.owner_at(20), "z");
+        assert_eq!(desired.owner_at(11), "z");
+        assert_eq!(desired.owner_at(20), "z");
+        for position in [0, 10, 11, 20, 21, u64::MAX] {
+            assert_eq!(
+                view.owner(&position.to_be_bytes()),
+                desired.owner(&position.to_be_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn routing_single_boundary_can_transfer_the_whole_ring() {
+        use crate::routing::EffectiveRouting;
+
+        let node = |name: &str| HashRing {
+            virtual_nodes: vec![VirtualNode {
+                position: 10,
+                node: name.to_owned(),
+                index: 0,
+            }],
+        };
+        let mut view = EffectiveRouting::new(0, node("a"), &node("b")).unwrap();
+        assert_eq!(view.intervals().len(), 1);
+        for position in [0, 10, 11, u64::MAX] {
+            assert!(view.intervals()[0].contains(position));
+        }
+        assert_eq!(view.owner(b"key"), "a");
+        view.mark_transferred(0).unwrap();
+        assert_eq!(view.owner(b"key"), "b");
     }
 }
