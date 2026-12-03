@@ -40,6 +40,10 @@ Behavior follows the [Redis command reference](https://redis.io/docs/latest/comm
 
 Errors (wrong arity, `WRONGTYPE`, non-integer arguments, unknown commands) look like real Redis errors. Malformed RESP gets an `ERR Protocol error` reply, and then the connection is closed, as in Redis. Inline commands (`PING\r\n` typed into `nc`) are accepted as well.
 
+For cluster status, storage nodes also accept the internal `MRC.KEYCOUNT`
+command, which returns the number of keys. It is not exposed by the router and
+has no authentication; run storage nodes on a trusted network.
+
 ## How it works
 
 The code is in `src/`:

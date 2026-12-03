@@ -75,6 +75,7 @@ async fn route(command: Command, request: Frame, ring: &HashRing) -> io::Result<
         Command::Ping(Some(message)) => Ok(Frame::Bulk(message)),
         Command::Select(0) => Ok(Frame::ok()),
         Command::Select(_) => Ok(Frame::error("ERR DB index is out of range")),
+        Command::KeyCount => Ok(Frame::error("ERR unknown command 'mrc.keycount'")),
         Command::Exists(keys) => {
             let mut count = 0;
             for key in keys {

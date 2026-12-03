@@ -19,6 +19,7 @@ pub enum Command {
     Push { key: Bytes, values: Vec<Bytes>, end: End },
     LRange { key: Bytes, start: i64, stop: i64 },
     LLen(Bytes),
+    KeyCount,
 }
 
 const WRONGTYPE: &str = "WRONGTYPE Operation against a key holding the wrong kind of value";
@@ -52,7 +53,8 @@ impl Command {
             },
             "lrange" if n == 4 => Command::LRange { key: next(), start: int(&next())?, stop: int(&next())? },
             "llen" if n == 2 => Command::LLen(next()),
-            "ping" | "select" | "get" | "set" | "exists" | "rpush" | "lpush" | "lrange" | "llen" => {
+            "mrc.keycount" if n == 1 => Command::KeyCount,
+            "ping" | "select" | "get" | "set" | "exists" | "rpush" | "lpush" | "lrange" | "llen" | "mrc.keycount" => {
                 return Err(Frame::error(format!("ERR wrong number of arguments for '{name}' command")));
             }
             _ => return Err(Frame::error(format!("ERR unknown command '{name}'"))),
@@ -79,6 +81,10 @@ impl Command {
                 Frame::Array(items.into_iter().map(Frame::Bulk).collect())
             }),
             Command::LLen(key) => reply(db.llen(&key), Frame::Integer),
+            Command::KeyCount => match i64::try_from(db.with_data(|data| data.len())) {
+                Ok(count) => Frame::Integer(count),
+                Err(_) => Frame::error("ERR key count exceeds protocol integer range"),
+            },
         }
     }
 }

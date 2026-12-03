@@ -24,8 +24,8 @@ Each crate's README explains how to use it.
 using xxh3-64 (seed 0) on raw key bytes and a configurable number of virtual
 nodes per address. Virtual-node positions hash the address bytes followed by
 the vnode index as an eight-byte big-endian integer. Ring members must be
-nonempty and unique. This is a foundation only; the coordinator, ownership
-checks
+nonempty and unique. The fixed-membership coordinator and router are an
+initial foundation; ownership checks
 
 ### Static router
 
@@ -47,5 +47,25 @@ redis-cli -p 6379 GET greeting
 
 All routers must use the same node addresses and virtual-node count. This
 preliminary router opens a storage connection per operation and has no
-coordinator, ownership enforcement, or migration; do not change its node list
-while data is in use.
+ownership enforcement or migration; do not change its node list while data is
+in use.
+
+### Fixed-membership coordinator
+
+With the same nodes running, start the coordinator in another terminal:
+
+```bash
+cargo run --release -p micro-redis --bin coordinator -- --bind 127.0.0.1:7000 --node 127.0.0.1:7001 --node 127.0.0.1:7002 --virtual-nodes 100
+cargo run --release -p micro-redis --bin cluster-ctl -- --coordinator 127.0.0.1:7000 status
+```
+
+Status reports epoch 0, idle change progress, and each node's current key
+count. It queries nodes when requested, so counts can change during traffic
+and are not an atomic cluster-wide snapshot. A failed node query makes status
+fail rather than displaying a misleading count.
+
+The router does not yet obtain its configuration from the coordinator. Configure
+both with identical node addresses and virtual-node counts. There are no
+add-node or remove-node commands yet. The internal `MRC.KEYCOUNT` command is
+available on storage-node connections without authentication; keep storage
+nodes and the coordinator on a trusted network.

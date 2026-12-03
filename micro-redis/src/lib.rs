@@ -8,10 +8,12 @@
 //! - [`client`]: a minimal client, for talking to other servers.
 //! - [`ring`]: consistent hashing for cluster key placement.
 //! - [`router`]: a router for a fixed set of storage nodes.
+//! - [`coordinator`]: static cluster status and control protocol.
 
 pub mod client;
 pub mod cmd;
 pub mod connection;
+pub mod coordinator;
 pub mod db;
 pub mod resp;
 pub mod ring;

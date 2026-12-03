@@ -48,6 +48,10 @@ async fn routes_commands_to_static_owners() {
         client.command(["SELECT", "1"]).await.unwrap(),
         Frame::Error(_)
     ));
+    assert!(matches!(
+        client.command(["MRC.KEYCOUNT"]).await.unwrap(),
+        Frame::Error(e) if e.starts_with("ERR unknown command")
+    ));
     assert_eq!(
         command(&mut client, &["SET", &keys[0], "value"]).await,
         Frame::ok()
